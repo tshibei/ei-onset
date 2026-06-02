@@ -1,0 +1,251 @@
+"""Tests for the metric registry and built-in metrics."""
+
+from pathlib import Path
+
+import numpy as np
+
+from ei_onset import GroundTruth, available, evaluate, register
+from ei_onset.bartolomei import Detection, DetectionResult
+
+
+def _make_result(detections):
+    return DetectionResult(
+        detections=detections,
+        sfreq=256.0,
+        channel_names=[d.channel for d in detections],
+        er_signals={},
+        er_times=np.array([]),
+        source_file=Path("test"),
+    )
+
+
+def _make_truth(**kwargs):
+    defaults = dict(
+        seizure_id="sz_001",
+        thalamic_order=[frozenset({"LANT"}), frozenset({"LPLV"})],
+        thalamic_onset="LANT",
+        thalamic_onset_timing_s=7.0,
+        channel_map={
+            "LANT": ["A1"],
+            "LPLV": ["B1"],
+            "LMD": ["C1"],
+            "RMD": ["D1"],
+        },
+    )
+    defaults.update(kwargs)
+    return GroundTruth(**defaults)
+
+
+def test_thalamic_order_correct():
+    result = _make_result([
+        Detection("A1", 10.0, 9.5, 5.0),
+        Detection("B1", 12.0, 11.5, 5.0),
+    ])
+    scores = evaluate(result, _make_truth(), ["thalamic_order_pairwise_agreement"])
+    assert scores["thalamic_order_pairwise_agreement"] == 1.0
+
+
+def test_thalamic_order_inverted():
+    result = _make_result([
+        Detection("A1", 12.0, 11.5, 5.0),
+        Detection("B1", 10.0, 9.5, 5.0),
+    ])
+    scores = evaluate(result, _make_truth(), ["thalamic_order_pairwise_agreement"])
+    assert scores["thalamic_order_pairwise_agreement"] == 0.0
+
+
+def test_thalamic_order_clinical_tie_matched_by_predicted_tie():
+    # Truth: LMD and RMD tied at rank 1. Detections place them 0.1 s apart -> tied.
+    truth = _make_truth(
+        thalamic_order=[frozenset({"LANT"}), frozenset({"LMD", "RMD"}), frozenset({"LPLV"})],
+    )
+    result = _make_result([
+        Detection("A1", 1.0, 0.5, 5.0),    # LANT
+        Detection("C1", 5.0, 4.5, 5.0),    # LMD
+        Detection("D1", 5.1, 4.6, 5.0),    # RMD (within 0.25 s -> tied)
+        Detection("B1", 9.0, 8.5, 5.0),    # LPLV
+    ])
+    scores = evaluate(result, truth, ["thalamic_order_pairwise_agreement"])
+    assert scores["thalamic_order_pairwise_agreement"] == 1.0
+
+
+def test_thalamic_order_clinical_tie_broken_by_predicted_sequence():
+    # Truth ties LMD/RMD; detections separate them by >0.25 s -> disagreement on that pair.
+    truth = _make_truth(
+        thalamic_order=[frozenset({"LANT"}), frozenset({"LMD", "RMD"}), frozenset({"LPLV"})],
+    )
+    result = _make_result([
+        Detection("A1", 1.0, 0.5, 5.0),
+        Detection("C1", 5.0, 4.5, 5.0),    # LMD at 5.0
+        Detection("D1", 6.0, 5.5, 5.0),    # RMD at 6.0 (not tied)
+        Detection("B1", 9.0, 8.5, 5.0),
+    ])
+    scores = evaluate(result, truth, ["thalamic_order_pairwise_agreement"])
+    # 6 unordered pairs; pair (LMD,RMD) disagrees (clinical tied vs predicted L_first).
+    # Other 5 pairs all agree with the rank order.
+    assert scores["thalamic_order_pairwise_agreement"] == 5 / 6
+
+
+def test_md_involvement_true_negative():
+    # Default thalamic_order has no LMD/RMD -> derived is_md_involved=False.
+    # No detection on LMD/RMD contacts -> detected_md=False. Match.
+    result = _make_result([Detection("A1", 10.0, 9.5, 5.0)])
+    scores = evaluate(result, _make_truth(), ["md_involvement_accuracy"])
+    assert scores["md_involvement_accuracy"] == 1.0
+
+
+def test_md_involvement_true_positive():
+    # RMD in thalamic_order -> derived is_md_involved=True.
+    # Detection on RMD contact -> detected_md=True. Match.
+    truth = _make_truth(
+        thalamic_order=[frozenset({"LANT"}), frozenset({"LPLV"}), frozenset({"RMD"})],
+    )
+    result = _make_result([Detection("D1", 5.0, 4.5, 5.0)])
+    scores = evaluate(result, truth, ["md_involvement_accuracy"])
+    assert scores["md_involvement_accuracy"] == 1.0
+
+
+def test_md_involvement_false_positive():
+    # No LMD/RMD in order -> derived False, but algorithm fired on RMD contact -> mismatch.
+    result = _make_result([Detection("D1", 5.0, 4.5, 5.0)])
+    scores = evaluate(result, _make_truth(), ["md_involvement_accuracy"])
+    assert scores["md_involvement_accuracy"] == 0.0
+
+
+def test_md_involvement_false_negative():
+    # LMD in order -> derived True, but no detection on LMD/RMD contacts -> mismatch.
+    truth = _make_truth(thalamic_order=[frozenset({"LANT"}), frozenset({"LMD"})])
+    result = _make_result([Detection("A1", 5.0, 4.5, 5.0)])
+    scores = evaluate(result, truth, ["md_involvement_accuracy"])
+    assert scores["md_involvement_accuracy"] == 0.0
+
+
+def test_md_order_agreement_exact_match():
+    truth = _make_truth(
+        thalamic_order=[frozenset({"LANT"}), frozenset({"LMD"}), frozenset({"RMD"})],
+    )
+    result = _make_result([
+        Detection("A1", 1.0, 0.5, 5.0),
+        Detection("C1", 5.0, 4.5, 5.0),    # LMD first
+        Detection("D1", 7.0, 6.5, 5.0),    # RMD later
+    ])
+    scores = evaluate(result, truth, ["md_order_agreement"])
+    assert scores["md_order_agreement"] == 1.0
+
+
+def test_md_order_agreement_neither_match():
+    truth = _make_truth(thalamic_order=[frozenset({"LANT"}), frozenset({"LPLV"})])
+    result = _make_result([Detection("A1", 1.0, 0.5, 5.0)])
+    scores = evaluate(result, truth, ["md_order_agreement"])
+    assert scores["md_order_agreement"] == 1.0
+
+
+def test_md_order_agreement_bilateral_vs_unilateral():
+    # Truth: bilateral L_first. Prediction: only LMD detected -> L_only. Partial credit.
+    truth = _make_truth(
+        thalamic_order=[frozenset({"LANT"}), frozenset({"LMD"}), frozenset({"RMD"})],
+    )
+    result = _make_result([
+        Detection("A1", 1.0, 0.5, 5.0),
+        Detection("C1", 5.0, 4.5, 5.0),    # only LMD
+    ])
+    scores = evaluate(result, truth, ["md_order_agreement"])
+    assert scores["md_order_agreement"] == 0.5
+
+
+def test_md_order_agreement_tied_vs_sequential():
+    # Truth: tied LMD/RMD. Prediction: LMD then RMD with > tolerance gap -> L_first.
+    truth = _make_truth(
+        thalamic_order=[frozenset({"LANT"}), frozenset({"LMD", "RMD"})],
+    )
+    result = _make_result([
+        Detection("A1", 1.0, 0.5, 5.0),
+        Detection("C1", 5.0, 4.5, 5.0),
+        Detection("D1", 6.0, 5.5, 5.0),    # 1 s gap -> not tied
+    ])
+    scores = evaluate(result, truth, ["md_order_agreement"])
+    assert scores["md_order_agreement"] == 0.5
+
+
+def test_md_order_agreement_opposite_direction():
+    # Truth: L_first. Prediction: R_first. Partial credit.
+    truth = _make_truth(
+        thalamic_order=[frozenset({"LANT"}), frozenset({"LMD"}), frozenset({"RMD"})],
+    )
+    result = _make_result([
+        Detection("A1", 1.0, 0.5, 5.0),
+        Detection("D1", 5.0, 4.5, 5.0),    # RMD before LMD
+        Detection("C1", 7.0, 6.5, 5.0),
+    ])
+    scores = evaluate(result, truth, ["md_order_agreement"])
+    assert scores["md_order_agreement"] == 0.5
+
+
+def test_md_order_agreement_l_only_vs_r_only():
+    # Truth: L_only. Prediction: R_only. No partial credit.
+    truth = _make_truth(
+        thalamic_order=[frozenset({"LANT"}), frozenset({"LMD"})],
+    )
+    result = _make_result([
+        Detection("A1", 1.0, 0.5, 5.0),
+        Detection("D1", 5.0, 4.5, 5.0),    # RMD only
+    ])
+    scores = evaluate(result, truth, ["md_order_agreement"])
+    assert scores["md_order_agreement"] == 0.0
+
+
+def test_md_order_agreement_predicted_tie_via_tolerance():
+    # Truth: tied. Prediction: LMD and RMD detected within 0.25 s -> tied. Match.
+    truth = _make_truth(
+        thalamic_order=[frozenset({"LANT"}), frozenset({"LMD", "RMD"})],
+    )
+    result = _make_result([
+        Detection("A1", 1.0, 0.5, 5.0),
+        Detection("C1", 5.0, 4.5, 5.0),
+        Detection("D1", 5.2, 4.7, 5.0),    # 0.2 s gap -> tied
+    ])
+    scores = evaluate(result, truth, ["md_order_agreement"])
+    assert scores["md_order_agreement"] == 1.0
+
+
+def test_md_order_agreement_registered():
+    assert "md_order_agreement" in available()
+
+
+def test_thalamic_onset_timing_uses_earliest_of_tied_group():
+    # Tied first group LMD/RMD with expected delay 3.0s after seizure onset.
+    # LMD detected very late, RMD detected on target -> earliest = RMD -> pass.
+    truth = _make_truth(
+        thalamic_order=[frozenset({"LMD", "RMD"}), frozenset({"LANT"})],
+        thalamic_onset=frozenset({"LMD", "RMD"}),
+        thalamic_onset_timing_s=3.0,
+    )
+    result = _make_result([
+        Detection("A1", 0.0, -0.5, 5.0),     # seizure onset (earliest detection)
+        Detection("C1", 20.0, 19.5, 5.0),    # LMD very late
+        Detection("D1", 3.0, 2.5, 5.0),      # RMD on target
+    ])
+    scores = evaluate(result, truth, ["thalamic_onset_timing_within5s"])
+    assert scores["thalamic_onset_timing_within5s"] == 1.0
+
+
+def test_thalamic_onset_timing_tied_group_all_undetected():
+    # Tied first group but neither member detected -> 0.0.
+    truth = _make_truth(
+        thalamic_order=[frozenset({"LMD", "RMD"}), frozenset({"LANT"})],
+        thalamic_onset=frozenset({"LMD", "RMD"}),
+        thalamic_onset_timing_s=3.0,
+    )
+    result = _make_result([Detection("A1", 0.0, -0.5, 5.0)])
+    scores = evaluate(result, truth, ["thalamic_onset_timing_within5s"])
+    assert scores["thalamic_onset_timing_within5s"] == 0.0
+
+
+def test_custom_metric_registers_and_runs():
+    @register("always_one")
+    def _always_one(result, truth):
+        return 1.0
+
+    assert "always_one" in available()
+    result = _make_result([Detection("A1", 10.0, 9.5, 5.0)])
+    assert evaluate(result, _make_truth(), ["always_one"])["always_one"] == 1.0
