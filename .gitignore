@@ -1,3 +1,10 @@
+# Large datasets
+examples/data/*
+
+# Temporary files
+notebooks/*.tmp.ipynb
+*tmp*
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]

@@ -1,0 +1,40 @@
+[project]
+name = "ei-onset"
+version = "0.1.0"
+description = "Rapid-discharge onset detection for intracranial EEG (Bartolomei 2008)."
+requires-python = ">=3.10"
+dependencies = [
+    "mne>=1.6",
+    "numpy",
+    "scipy",
+    "pandas",
+    "matplotlib",
+    "typer",
+]
+
+[project.optional-dependencies]
+report = ["jinja2"]
+
+[dependency-groups]
+dev = ["pytest", "pytest-cov", "ruff", "mypy", "pre-commit"]
+
+[project.scripts]
+ei-onset = "ei_onset.cli:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+# typer's standard idiom uses typer.Argument/Option in argument defaults.
+"src/ei_onset/cli.py" = ["B008"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
