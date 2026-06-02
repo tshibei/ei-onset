@@ -1,0 +1,171 @@
+"""Tests for the thalamic bipolar montage module."""
+
+import mne
+import numpy as np
+import pandas as pd
+import pytest
+
+from ei_onset.montage import (
+    apply_montage,
+    build_montage,
+    load_bids_electrodes,
+    normalize_channel_name,
+    to_raw,
+)
+
+_BIDS_TSV = (
+    "name\tx\ty\tz\tsize\tgroup\themisphere\ttype\tregion\n"
+    "ATH1\tn/a\tn/a\tn/a\tn/a\tATH\tL\tdepth\tthal_ant\n"
+    "ATH2\tn/a\tn/a\tn/a\tn/a\tATH\tL\tdepth\tthal_ant\n"
+    "RJ1\tn/a\tn/a\tn/a\tn/a\tRJ\tn/a\tdepth\tthal_mid\n"
+    "RJ2\tn/a\tn/a\tn/a\tn/a\tRJ\tn/a\tdepth\tthal_mid\n"
+)
+
+
+def test_load_bids_electrodes_maps_schema_and_patient_id(tmp_path):
+    tsv = tmp_path / "sub-S21170JL_electrodes.tsv"
+    tsv.write_text(_BIDS_TSV)
+
+    df = load_bids_electrodes(tsv)
+
+    assert list(df.columns) == ["patient_id", "channel_name", "region", "side"]
+    assert (df["patient_id"] == "S21170JL").all()  # derived from filename
+    assert df["channel_name"].tolist() == ["ATH1", "ATH2", "RJ1", "RJ2"]
+    assert df["region"].tolist() == ["thal_ant", "thal_ant", "thal_mid", "thal_mid"]
+    # "n/a" side passed through unchanged (no fallback).
+    assert df["side"].tolist() == ["L", "L", "n/a", "n/a"]
+
+
+def test_load_bids_electrodes_feeds_build_montage_with_na_side(tmp_path):
+    tsv = tmp_path / "sub-S21170JL_electrodes.tsv"
+    tsv.write_text(_BIDS_TSV)
+
+    montage = build_montage(load_bids_electrodes(tsv))
+
+    # "n/a" is a valid grouping value, so RJ1-RJ2 pairs without error.
+    assert montage["bipolar_channel_name"].tolist() == ["ATH1-ATH2", "RJ1-RJ2"]
+    assert montage.loc[montage["bipolar_channel_name"] == "RJ1-RJ2", "side"].iloc[0] == "n/a"
+
+
+def test_normalize_channel_name():
+    assert normalize_channel_name("POL A-TH1") == "ATH1"
+    assert normalize_channel_name("POL M-TH2 ") == "MTH2"
+    assert normalize_channel_name("ATH1") == "ATH1"  # idempotent
+
+
+def test_build_montage_overlapping_pairs_within_shaft_and_side():
+    mapping = pd.DataFrame(
+        {
+            "patient_id": ["P1"] * 4,
+            "channel_name": ["ATH1", "ATH2", "ATH3", "PTH1"],  # PTH1 is solo
+            "region": ["thal_ant", "thal_ant", "thal_ant", "thal_post"],
+            "side": ["left", "left", "left", "left"],
+        }
+    )
+    montage = build_montage(mapping)
+
+    # ATH1-ATH2, ATH2-ATH3 (overlapping); PTH1 solo -> dropped.
+    assert montage["bipolar_channel_name"].tolist() == ["ATH1-ATH2", "ATH2-ATH3"]
+    assert (montage["region"] == "thal_ant").all()
+    assert (montage["side"] == "left").all()
+
+
+def test_build_montage_never_pairs_across_hemispheres():
+    # One shaft (MTH) spanning both hemispheres -> pairs only form within side.
+    mapping = pd.DataFrame(
+        {
+            "patient_id": ["P1"] * 4,
+            "channel_name": ["MTH1", "MTH2", "MTH3", "MTH4"],
+            "region": ["thal_mid"] * 4,
+            "side": ["left", "left", "right", "right"],
+        }
+    )
+    montage = build_montage(mapping)
+
+    # Left: MTH1-MTH2; Right: MTH3-MTH4. No MTH2-MTH3 cross-hemisphere pair.
+    pairs = set(montage["bipolar_channel_name"])
+    assert pairs == {"MTH1-MTH2", "MTH3-MTH4"}
+    assert "MTH2-MTH3" not in pairs
+
+
+def test_build_montage_blank_side_raises():
+    mapping = pd.DataFrame(
+        {
+            "patient_id": ["P1", "P1"],
+            "channel_name": ["ATH1", "ATH2"],
+            "region": ["thal_ant", "thal_ant"],
+            "side": ["left", None],
+        }
+    )
+    with pytest.raises(ValueError, match="blank side"):
+        build_montage(mapping)
+
+
+def _raw_from(ch_names, data):
+    info = mne.create_info(list(ch_names), sfreq=100.0, ch_types="eeg")
+    return mne.io.RawArray(np.asarray(data, dtype=float), info, verbose="ERROR")
+
+
+def test_apply_montage_computes_anode_minus_cathode():
+    rng = np.random.default_rng(0)
+    raw_data = rng.standard_normal((3, 50))
+    # Raw uses un-normalized labels to exercise normalization on apply.
+    raw = _raw_from(["POL A-TH1", "POL A-TH2", "POL A-TH3"], raw_data)
+
+    mapping = pd.DataFrame(
+        {
+            "patient_id": ["P1"] * 3,
+            "channel_name": ["ATH1", "ATH2", "ATH3"],
+            "region": ["thal_ant"] * 3,
+            "side": ["left"] * 3,
+        }
+    )
+    montage = build_montage(mapping)
+    signals, names = apply_montage(raw, montage, patient_id="P1")
+
+    assert names == ["ATH1-ATH2", "ATH2-ATH3"]
+    assert signals.shape == (2, 50)
+    np.testing.assert_allclose(signals[0], raw_data[0] - raw_data[1])
+    np.testing.assert_allclose(signals[1], raw_data[1] - raw_data[2])
+
+
+def test_apply_montage_drops_rows_with_absent_contact():
+    raw = _raw_from(["POL A-TH1", "POL A-TH2"], np.zeros((2, 10)))
+    # Montage references ATH3, which the recording does not contain.
+    mapping = pd.DataFrame(
+        {
+            "patient_id": ["P1"] * 3,
+            "channel_name": ["ATH1", "ATH2", "ATH3"],
+            "region": ["thal_ant"] * 3,
+            "side": ["left"] * 3,
+        }
+    )
+    montage = build_montage(mapping)  # ATH1-ATH2, ATH2-ATH3
+    signals, names = apply_montage(raw, montage)
+
+    # ATH2-ATH3 dropped (ATH3 absent); only ATH1-ATH2 survives.
+    assert names == ["ATH1-ATH2"]
+    assert signals.shape == (1, 10)
+
+
+def test_apply_montage_raises_on_duplicate_normalized_names():
+    # "POL A-TH1" and "ATH1" both normalize to "ATH1" -> ambiguous lookup.
+    raw = _raw_from(["POL A-TH1", "ATH1", "POL A-TH2"], np.zeros((3, 10)))
+    mapping = pd.DataFrame(
+        {
+            "patient_id": ["P1"] * 2,
+            "channel_name": ["ATH1", "ATH2"],
+            "region": ["thal_ant"] * 2,
+            "side": ["left"] * 2,
+        }
+    )
+    montage = build_montage(mapping)
+    with pytest.raises(ValueError, match="ambiguous"):
+        apply_montage(raw, montage)
+
+
+def test_to_raw_roundtrips_into_mne():
+    signals = np.ones((2, 20))
+    raw = to_raw(signals, ["ATH1-ATH2", "ATH2-ATH3"], sfreq=100.0)
+    assert raw.ch_names == ["ATH1-ATH2", "ATH2-ATH3"]
+    assert raw.get_data().shape == (2, 20)
