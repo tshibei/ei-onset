@@ -1,0 +1,4 @@
+seizure_id,patient_id,recording_file,thalamic_order,thalamic_onset,thalamic_onset_timing_s
+sz_001,pt01,pt01_sz1.edf,LPLV;LANT;LMD,LPLV,7
+sz_002,pt01,pt01_sz2.edf,LANT;LMD;LPLV,LANT,4.5
+sz_003,pt01,pt01_sz3.edf,LANT;LMD/RMD;LPLV,LANT,5.0

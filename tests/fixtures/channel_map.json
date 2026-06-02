@@ -1,0 +1,7 @@
+{
+  "pt01": {
+    "RANT": ["RTh1-RTh2", "RTh2-RTh3"],
+    "RPLV": ["RTh5-RTh6"],
+    "MD":   ["RTh3-RTh4"]
+  }
+}
