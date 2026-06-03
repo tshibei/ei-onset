@@ -223,3 +223,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Outdated methodology notes (code/docstrings are the source of truth)
+docs/methodology.md
+
+# macOS
+.DS_Store

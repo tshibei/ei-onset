@@ -20,7 +20,7 @@ This package implements the Bartolomei et al. (2008) epileptogenicity index pipe
 **This work's contribution:**   
 4. **Multi-objective hyperparameter tuning** — Borda count rank aggregation across four clinician-derived evaluation metrics (recruitment order, onset channel correctness, thalamic involvement, onset timing within $\pm$ 5s)
 
-This code accompanies [Paper Title], [Venue/Year]. See [`docs/methodology.md`](docs/methodology.md) for full mathematical details.
+This code accompanies [Paper Title], [Venue/Year]. See the module docstrings in `src/ei_onset/` for the mathematical details.
 
 ## Installation
 
@@ -133,11 +133,9 @@ cusum-ei/
 │   ├── __init__.py
 │   ├── test_bartolomei.py
 │   └── test_tuning.py
-├── examples/
-│   ├── basic_detection.py
-│   └── hyperparameter_tuning.py
-└── docs/
-    └── methodology.md
+└── examples/
+    ├── basic_detection.py
+    └── hyperparameter_tuning.py
 ```
 
 ## Testing

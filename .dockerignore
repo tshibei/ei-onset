@@ -16,5 +16,8 @@ tests
 *.png
 *.html
 ROADMAP.md
+docs/methodology.md
+.DS_Store
+**/.DS_Store
 examples/data/*
 notebooks/*.tmp.ipynb
