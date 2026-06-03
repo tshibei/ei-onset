@@ -7,7 +7,7 @@ from ei_onset import detect_onsets, load_recording
 
 def main():
     raw = load_recording(Path("examples/data/sample.edf"))
-    result = detect_onsets(raw, threshold=20.0)
+    result = detect_onsets(raw, threshold=0.03)
     result.to_dataframe().to_csv("onsets.csv", index=False)
     print(f"Wrote {len(result.detections)} detections.")
 
