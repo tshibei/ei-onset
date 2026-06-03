@@ -58,11 +58,11 @@ def run(
 
     df = result.to_dataframe()
     if not df.empty:
-        earliest = min(d.alarm_time for d in result.detections)  # N_0
+        earliest = min(d.onset_time for d in result.detections)  # N_0
         df["raw_ei"] = [
             bartolomei.compute_EI(
                 result.er_signals[d.channel], result.er_times,
-                d.alarm_time, earliest,
+                d.onset_time, earliest,
             )
             for d in result.detections
         ]
@@ -72,7 +72,7 @@ def run(
         # last ER sample: raw_ei is then summed over fewer samples and biased low.
         recording_end = float(result.er_times[-1]) if len(result.er_times) else 0.0
         df["ei_window_truncated"] = [
-            d.alarm_time + bartolomei.EI_SUMMATION_SEC > recording_end
+            d.onset_time + bartolomei.EI_SUMMATION_SEC > recording_end
             for d in result.detections
         ]
 

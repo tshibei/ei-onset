@@ -12,10 +12,10 @@ def plot_traces_with_detections(
     raw, result: DetectionResult, *, window: tuple[float, float] | None = None
 ) -> plt.Figure:
     """Stacked EEG traces with vertical lines at detected onsets."""
-    detection_times = {d.channel: d.onset_time for d in result.detections}
+    onset_times = {d.channel: d.onset_time for d in result.detections}
     ordered = sorted(
         result.channel_names,
-        key=lambda c: detection_times.get(c, float("inf")),
+        key=lambda c: onset_times.get(c, float("inf")),
     )
     data = raw.get_data(picks=ordered)
     sfreq = raw.info["sfreq"]
@@ -29,8 +29,8 @@ def plot_traces_with_detections(
     offset = np.std(data) * 6
     for i, ch in enumerate(ordered):
         ax.plot(times, data[i] - i * offset, lw=0.5, color="black")
-        if ch in detection_times:
-            ax.axvline(detection_times[ch], color="red", alpha=0.4, lw=0.8)
+        if ch in onset_times:
+            ax.axvline(onset_times[ch], color="red", alpha=0.4, lw=0.8)
     ax.set_yticks([-i * offset for i in range(len(ordered))])
     ax.set_yticklabels(ordered)
     ax.set_xlabel("Time (s)")
@@ -46,7 +46,7 @@ def plot_er_signal(result: DetectionResult, channel: str) -> plt.Figure:
     for d in result.detections:
         if d.channel == channel:
             ax.axvline(d.onset_time, color="red", lw=1.0, label="onset (Nd)")
-            ax.axvline(d.alarm_time, color="orange", lw=1.0, ls="--", label="alarm (N0)")
+            ax.axvline(d.alarm_time, color="orange", lw=1.0, ls="--", label="alarm")
     ax.set_xlabel("Time (s)")
     ax.set_ylabel("ER (fast / slow)")
     ax.set_title(f"Energy ratio: {channel}")

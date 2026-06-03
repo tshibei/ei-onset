@@ -105,8 +105,8 @@ def detect_onsets(
 def compute_EI(
     er: np.ndarray,
     er_times: np.ndarray,
-    detection_time_sec: float,
-    earliest_detection_sec: float,
+    onset_time_sec: float,
+    earliest_onset_sec: float,
     *,
     summation_sec: float = EI_SUMMATION_SEC,
     tau: float = 1.0,
@@ -114,15 +114,15 @@ def compute_EI(
     """Epileptogenicity index for one channel (Bartolomei et al. 2008).
 
     EI = 1/(N_di - N_0 + tau) * sum(ER over [N_di, N_di + H]), where N_di is
-    this channel's detection time, N_0 the earliest detection time across
-    channels, and H the post-detection summation window. Channels recruited
-    earlier with stronger high-frequency energy score higher.
+    this channel's onset time (the Page-Hinkley change point), N_0 the earliest
+    onset time across channels, and H the post-onset summation window. Channels
+    recruited earlier with stronger high-frequency energy score higher.
     """
-    window = (er_times >= detection_time_sec) & (
-        er_times < detection_time_sec + summation_sec
+    window = (er_times >= onset_time_sec) & (
+        er_times < onset_time_sec + summation_sec
     )
     energy_ratio_sum = float(np.nansum(er[window]))
-    latency = detection_time_sec - earliest_detection_sec
+    latency = onset_time_sec - earliest_onset_sec
     return energy_ratio_sum / (latency + tau)
 
 def load_recording(path: Path) -> mne.io.BaseRaw:
@@ -176,10 +176,10 @@ def _page_hinkley(x, *, bias, threshold):
     cumsum = np.zeros_like(clean)
     min_cumsum = 0.0
     min_idx = 0
-    running_sum = 0.0
+    running_sum = float(clean[0])  # seed with sample 0 so the mean isn't off by one
     for i in range(1, len(clean)):
         running_sum += clean[i]
-        mean[i] = running_sum / (i + 1)
+        mean[i] = running_sum / (i + 1)  # empirical mean of clean[0..i]
         cumsum[i] = cumsum[i - 1] + clean[i] - mean[i] - bias
     
         if cumsum[i] < min_cumsum:
