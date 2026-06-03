@@ -1,6 +1,6 @@
 # Seizure Onset Detector with Epileptogenicity Index
 
-[![Tests](https://github.com/YOUR_USERNAME/cusum-ei/actions/workflows/tests.yml/badge.svg)](https://github.com/YOUR_USERNAME/cusum-ei/actions/workflows/tests.yml)
+[![Tests](https://github.com/tshibei/ei-onset/actions/workflows/tests.yml/badge.svg)](https://github.com/tshibei/ei-onset/actions/workflows/tests.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -8,17 +8,15 @@ Automated seizure onset detection on intracranial EEG, combining Page-Hinkley CU
 
 ## Overview
 
-## Overview
-
 This package implements the Bartolomei et al. (2008) epileptogenicity index pipeline, with a multi-objective hyperparameter tuning procedure for adapting the method to new datasets:
 
 **Bartolomei et al. (2008) method (reimplemented):**
-1. **Energy ratio feature** — sliding-window high-band/low-band power ratio (12.4–97 Hz / 4–12.4 Hz)
+1. **Energy ratio feature** — sliding-window high-band/low-band power ratio (12.4–97 Hz / 3.5–12.4 Hz)
 2. **Page-Hinkley CUSUM detector** — change-point detection on the energy ratio
 3. **Epileptogenicity Index (EI)** — per-channel scoring by recruitment timing and high-frequency energy
 
 **This work's contribution:**   
-4. **Multi-objective hyperparameter tuning** — Borda count rank aggregation across four clinician-derived evaluation metrics (recruitment order, onset channel correctness, thalamic involvement, onset timing within $\pm$ 5s)
+4. **Multi-objective hyperparameter tuning** — mean-rank aggregation (Borda-equivalent) across four clinician-derived evaluation metrics (recruitment order, onset channel correctness, thalamic involvement, onset timing within $\pm$ 5s)
 
 This code accompanies [Paper Title], [Venue/Year]. See the module docstrings in `src/ei_onset/` for the mathematical details.
 
@@ -27,8 +25,8 @@ This code accompanies [Paper Title], [Venue/Year]. See the module docstrings in 
 This project uses [`uv`](https://docs.astral.sh/uv/) for environment and dependency management. Install uv first ([instructions](https://docs.astral.sh/uv/getting-started/installation/)), then:
 
 ```bash
-git clone https://github.com/tshibei/cusum-ei.git
-cd cusum-ei
+git clone https://github.com/tshibei/ei-onset.git
+cd ei-onset
 uv sync
 ```
 
@@ -51,19 +49,34 @@ uv sync --extra report
 The input files should be in BIDS format, particularly, the required file types are `.edf`, `*electrodes.tsv`, `.json`. Please convert it to the relevant formats if otherwise. 
 
 ```python
-import numpy as np
-from cusum_ei import EnergyRatio, CUSUMDetector, EpileptogenicityIndex
+from pathlib import Path
 
-# Compute energy ratio features for a multi-channel iEEG signal
-# signal shape: (n_channels, n_samples), sampled at fs Hz
-features = EnergyRatio(fs=512, theta_band=(3.5, 7.4), alpha_band=(7.4, 12.4), beta_band=(12.4, 24), gamma_band=(24, 97)).transform(signal)
+from ei_onset import detect_onsets, load_recording, montage_recording
+from ei_onset.bartolomei import compute_EI
 
-# Run CUSUM detection on each seizure
-detector = CUSUMDetector(bias_sweep=[0.003, 0.01, 0.03, 0.1, 0.3, 1.0], threshold_sweep=[0.03, 0.1, 0.3, 1.0, 3.0, 10.0])
-detections = detector.detect(features)  # returns per-channel detection times
+# Load an iEEG recording (EDF/FIF/BrainVision, ...).
+raw = load_recording(Path("examples/data/sub-S21170JL_sz1_ieeg.edf"))
 
-# Compute epileptogenicity index per channel
-ei = EpileptogenicityIndex(summation_window_s=5.0).compute(features, detections)
+# Optional: re-reference to a bipolar montage built from a BIDS electrodes.tsv,
+# keeping only thalamic contacts (region prefix "thal").
+raw = montage_recording(
+    raw, Path("examples/data/sub-S21170JL_electrodes.tsv"), region_prefix="thal"
+)
+
+# Detect rapid-discharge onsets per channel (Page-Hinkley CUSUM on the energy ratio).
+result = detect_onsets(raw, threshold=0.03)
+print(f"{len(result.detections)} channels with detections")
+result.to_dataframe().to_csv("onsets.csv", index=False)
+
+# Epileptogenicity Index per channel: earlier recruitment + stronger fast-band
+# energy scores higher. N_0 is the earliest onset across channels.
+earliest = min(d.onset_time for d in result.detections)
+ei = {
+    d.channel: compute_EI(
+        result.er_signals[d.channel], result.er_times, d.onset_time, earliest
+    )
+    for d in result.detections
+}
 ```
 
 See [`examples/`](examples/) for complete runnable scripts.
@@ -103,7 +116,7 @@ The detector has four hyperparameters: `bias`, `threshold`, `baseline_window_s`,
 4. **Onset timing** — is the predicted thalamic site onset within 5 seconds of the annotated onset?
 5. **MD order** - ...
 
-Candidates are ranked within each metric per seizure, then ranks are averaged across metrics. The configuration with the highest mean rank wins per seizure. Aggregation across seizures uses Borda count.
+Candidates are ranked within each metric per seizure (ties share the average rank), then ranks are averaged across metrics, skipping any metric that is NaN for a candidate. The configuration with the lowest mean rank wins per seizure. This linear mean-rank aggregation is equivalent to a Borda count when every metric scores every candidate without ties. Aggregation is per-seizure; there is no cross-seizure roll-up.
 
 The parameter sweep includes:  
 - ν ∈ [0.003, 0.01, 0.03, 0.1, 0.3, 1.0]
@@ -112,7 +125,7 @@ The parameter sweep includes:
 ## Project structure
 
 ```bash
-cusum-ei/
+ei-onset/
 ├── README.md
 ├── LICENSE
 ├── pyproject.toml
@@ -124,7 +137,7 @@ cusum-ei/
 │   └── workflows/
 │       └── tests.yml
 ├── src/
-│   └── cusum_ei/
+│   └── ei_onset/
 │       ├── __init__.py
 │       ├── bartolomei.py        # Energy ratio + Page-Hinkley CUSUM + EI (the published method)
 │       ├── tuning.py            # Rank aggregation hyperparameter search
@@ -169,11 +182,11 @@ The current pipeline to compute channel involvement timing and EI are not onset-
 ## Citation
 
 ```bibtex
-@software{tan_cusum-ei_2026,
+@software{tan_ei-onset_2026,
   author = {...},
   title = {Seizure Onset Detection on Thalamic iEEG via CUSUM with Rank-Aggregated Tuning},
   year = {2026},
-  url = {https://github.com/tshibei/cusum-ei}
+  url = {https://github.com/tshibei/ei-onset}
 }
 ```
 
