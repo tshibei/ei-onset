@@ -77,7 +77,7 @@ def build_montage(mapping: pd.DataFrame) -> pd.DataFrame:
         contacts = grp.sort_values("contact_num")["channel_name"].tolist()
         # Overlapping adjacent pairs: (1-2), (2-3), (3-4), ... A solo contact
         # yields no pairs and is therefore dropped.
-        for anode, cathode in zip(contacts[:-1], contacts[1:]):
+        for anode, cathode in zip(contacts[:-1], contacts[1:], strict=True):
             rows.append(
                 {
                     "patient_id": pid,
