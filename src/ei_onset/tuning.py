@@ -3,6 +3,7 @@
 from itertools import product
 
 import pandas as pd
+from tqdm import tqdm
 
 from .bartolomei import detect_onsets
 from .evaluation import GroundTruth, evaluate
@@ -15,15 +16,33 @@ def grid_search(
     metric_names: list[str],
     *,
     primary_metric: str | None = None,
+    progress: bool = True,
 ) -> pd.DataFrame:
-    """Run detection across a parameter grid; one row per parameter combo."""
+    """Run detection across a parameter grid; one row per parameter combo.
+
+    A combo that raises during detection or evaluation is recorded with NaN
+    metric scores (and a logged warning) instead of aborting the whole sweep,
+    so a single bad parameter set can't kill a cohort run.
+    """
     keys = list(param_grid)
+    combos = list(product(*param_grid.values()))
     rows = []
-    for values in product(*param_grid.values()):
+    for values in tqdm(
+        combos, desc=f"grid_search[{truth.seizure_id}]", disable=not progress
+    ):
         params = dict(zip(keys, values, strict=True))
-        result = detect_onsets(raw, **params)
-        scores = evaluate(result, truth, metric_names)
-        rows.append({**params, **scores, "n_detections": len(result.detections)})
+        try:
+            result = detect_onsets(raw, **params)
+            scores = evaluate(result, truth, metric_names)
+            n_detections = len(result.detections)
+        except Exception as exc:
+            tqdm.write(
+                f"  WARNING: parameter combo {params} failed for seizure "
+                f"{truth.seizure_id}: {exc}"
+            )
+            scores = {m: float("nan") for m in metric_names}
+            n_detections = 0
+        rows.append({**params, **scores, "n_detections": n_detections})
     df = pd.DataFrame(rows)
     if primary_metric:
         df = df.sort_values(primary_metric, ascending=False).reset_index(drop=True)
@@ -31,11 +50,45 @@ def grid_search(
 
 
 def rank_aggregate(
-    df: pd.DataFrame, metric_names: list[str], *, param_cols: list[str]
+    df: pd.DataFrame,
+    metric_names: list[str],
+    *,
+    param_cols: list[str],
+    lower_is_better: set[str] | None = None,
 ) -> pd.DataFrame:
-    """Aggregate ranks across metrics; lower mean_rank = better."""
+    """Aggregate ranks across metrics; lower mean_rank = better.
+
+    Each metric is ranked independently (ties share the average rank). Metrics in
+    ``lower_is_better`` rank ascending (rank 1 = smallest value); all others rank
+    descending (rank 1 = largest value). A NaN metric value yields a NaN rank and
+    is skipped by the mean, so a combo is scored only on the metrics it has. Rows
+    are sorted best-first, ties broken deterministically by ``param_cols``.
+    """
+    lower_is_better = lower_is_better or set()
     ranked = df.copy()
     for m in metric_names:
-        ranked[f"rank_{m}"] = ranked[m].rank(ascending=False, method="min")
-    ranked["mean_rank"] = ranked[[f"rank_{m}" for m in metric_names]].mean(axis=1)
-    return ranked.sort_values("mean_rank").reset_index(drop=True)
+        ranked[f"rank_{m}"] = ranked[m].rank(
+            ascending=(m in lower_is_better), method="average"
+        )
+    rank_cols = [f"rank_{m}" for m in metric_names]
+    ranked["mean_rank"] = ranked[rank_cols].mean(axis=1)  # skipna=True by default
+    return ranked.sort_values(["mean_rank", *param_cols]).reset_index(drop=True)
+
+
+def best_params(
+    ranked: pd.DataFrame, param_cols: list[str], metric_names: list[str]
+) -> dict | None:
+    """Pick the top combo from a ``rank_aggregate`` result.
+
+    Returns the best-ranked row as ``{param/metric/rank -> value}``, or ``None``
+    if ``mean_rank`` is NaN for every combo (no metric scored any combo).
+    """
+    if ranked.empty or ranked["mean_rank"].isna().all():
+        return None
+    top = ranked.iloc[0]  # rank_aggregate already sorted best-first
+    return {
+        **{c: top[c] for c in param_cols},
+        "mean_rank": float(top["mean_rank"]),
+        **{m: float(top[m]) for m in metric_names},
+        **{f"rank_{m}": float(top[f"rank_{m}"]) for m in metric_names},
+    }

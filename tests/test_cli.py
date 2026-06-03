@@ -155,6 +155,47 @@ def test_tune_missing_electrodes_skips_seizure(tmp_path):
     assert result.exit_code != 0
 
 
+def test_tune_writes_ranked_and_best_params(tmp_path):
+    rec = tmp_path / "rec_raw.fif"
+    _write_raw(rec, ["ATH1", "ATH2", "ATH3"], _burst_data(3, 256 * 10, [0]))
+
+    bids = tmp_path / "bids"
+    bids.mkdir()
+    (bids / "sub-S1_electrodes.tsv").write_text(_ELECTRODES_TSV)
+
+    meta = tmp_path / "meta.csv"
+    pd.DataFrame(
+        [{
+            "seizure_id": "sz1", "patient_id": "S1", "recording_file": "rec_raw.fif",
+            "thalamic_order": "", "thalamic_onset": "", "thalamic_onset_timing_s": "",
+        }]
+    ).to_csv(meta, index=False)
+
+    cmap = tmp_path / "cmap.json"
+    cmap.write_text(json.dumps({"S1": {}}))
+    out = tmp_path / "tuning.csv"
+
+    result = runner.invoke(
+        app,
+        ["tune", str(meta), "--channel-map", str(cmap),
+         "--recordings-root", str(tmp_path), "--bids-root", str(bids),
+         "--grid", "threshold=5,20", "--metric", "md_involvement_accuracy",
+         "-o", str(out)],
+    )
+
+    assert result.exit_code == 0, result.output
+    df = pd.read_csv(out)
+    assert len(df) == 2  # one row per grid point
+    assert {"seizure_id", "mean_rank", "rank_md_involvement_accuracy"} <= set(df.columns)
+
+    best_path = tmp_path / "best_params.csv"
+    assert best_path.exists()
+    best = pd.read_csv(best_path)
+    assert len(best) == 1  # one best row per seizure
+    assert list(best["seizure_id"]) == ["sz1"]
+    assert "threshold" in best.columns
+
+
 def _write_meta(path, rows):
     pd.DataFrame(
         [

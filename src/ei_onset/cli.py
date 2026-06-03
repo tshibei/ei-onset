@@ -118,6 +118,10 @@ def tune(
     ),
     region_prefix: str = typer.Option("thal", "--region-prefix"),
     output: Path = typer.Option(Path("tuning.csv"), "-o", "--output"),
+    best_output: Path | None = typer.Option(
+        None, "--best-output",
+        help="Best-params-per-seizure CSV (default: best_params.csv beside -o).",
+    ),
 ) -> None:
     """Tune parameters per seizure against a metadata CSV of ground truth."""
     import pandas as pd
@@ -128,7 +132,9 @@ def tune(
         evaluation.load_plugin(metrics_file)
 
     param_grid = _parse_grid(grid)
+    param_cols = list(param_grid)
     all_rows = []
+    best_rows = []
     for raw, truth in io_mod.iter_seizures(
         metadata, channel_map, recordings_root,
         bids_root=bids_root, region_prefix=region_prefix or None,
@@ -136,13 +142,32 @@ def tune(
         df = tuning.grid_search(
             raw, truth, param_grid, metric, primary_metric=primary,
         )
-        df["seizure_id"] = truth.seizure_id
-        all_rows.append(df)
+        ranked = tuning.rank_aggregate(df, metric, param_cols=param_cols)
+        ranked.insert(0, "seizure_id", truth.seizure_id)
+        all_rows.append(ranked)
+
+        best = tuning.best_params(ranked, param_cols, metric)
+        if best is None:
+            typer.echo(
+                f"  WARNING: every metric was NaN for seizure "
+                f"{truth.seizure_id}; no best params selected.",
+                err=True,
+            )
+        else:
+            best_rows.append({"seizure_id": truth.seizure_id, **best})
 
     combined = pd.concat(all_rows, ignore_index=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     combined.to_csv(output, index=False)
+
     typer.echo(f"Wrote {len(combined)} rows to {output}")
+    if best_rows:
+        best_path = best_output or output.with_name("best_params.csv")
+        best_path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(best_rows).to_csv(best_path, index=False)
+        typer.echo(f"Wrote {len(best_rows)} best-param rows to {best_path}")
+    else:
+        typer.echo("No best-param rows (every seizure had all-NaN metrics).", err=True)
 
 
 if __name__ == "__main__":
