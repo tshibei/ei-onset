@@ -227,5 +227,17 @@ __marimo__/
 # Outdated methodology notes (code/docstrings are the source of truth)
 docs/methodology.md
 
+# Claude Code local plans/settings
+.claude/
+
 # macOS
 .DS_Store
+
+# Scratch output (lint/test logs)
+output.txt
+
+# Tutorial/CLI run artifacts (keep the committed fixtures)
+examples/tutorial_data/*.csv
+!examples/tutorial_data/tutorial_metadata.csv
+examples/tutorial_data/*.png
+examples/tutorial_data/*.html
