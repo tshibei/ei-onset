@@ -1,0 +1,9 @@
+name	x	y	z	size	group	hemisphere	type	region
+ATH1	n/a	n/a	n/a	n/a	ATH	L	depth	thal_ant
+ATH2	n/a	n/a	n/a	n/a	ATH	L	depth	thal_ant
+MTH1	n/a	n/a	n/a	n/a	MTH	R	depth	thal_mid
+MTH2	n/a	n/a	n/a	n/a	MTH	L	depth	thal_mid
+MTH3	n/a	n/a	n/a	n/a	MTH	L	depth	thal_mid
+MTH4	n/a	n/a	n/a	n/a	MTH	L	depth	thal_mid
+PTH1	n/a	n/a	n/a	n/a	PTH	L	depth	thal_post
+PTH2	n/a	n/a	n/a	n/a	PTH	L	depth	thal_post

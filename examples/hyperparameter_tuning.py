@@ -1,33 +1,40 @@
-"""Grid-search detection parameters against ground truth for one seizure."""
+"""Grid-search detection parameters against ground truth for one seizure.
 
-from ei_onset import GroundTruth, grid_search, load_recording
+Tuning is the only workflow: sweep parameters, score against the clinician
+metrics, and pick the best. This is the Python-API form of `ei-onset tune`.
+"""
+
+from pathlib import Path
+
+from ei_onset import evaluation
+from ei_onset import io as io_mod
+from ei_onset.tuning import best_params, grid_search, rank_aggregate
+
+DATA = Path("examples/tutorial_data")
 
 
 def main():
-    raw = load_recording("examples/data/sample.edf")
-    truth = GroundTruth(
-        seizure_id="sz_001",
-        thalamic_order=[frozenset({"LANT"}), frozenset({"LPLV"})],
-        thalamic_onset="LANT",
-        thalamic_onset_timing_s=7.0,
-        channel_map={
-            "LANT": ["A1"],
-            "LPLV": ["B1"],
-            "LMD": ["C1"],
-            "RMD": ["D1"],
-        },
+    (raw, truth), = io_mod.iter_seizures(
+        DATA / "tutorial_metadata.csv",
+        DATA / "tutorial_channel_map.json",
+        DATA,
+        bids_root=DATA,
+        region_prefix="thal",
     )
-    df = grid_search(
-        raw, truth,
-        param_grid={"threshold": [10.0, 20.0, 30.0], "bias": [0.05, 0.1, 0.2]},
-        metric_names=[
-            "thalamic_order_pairwise_agreement",
-            "thalamic_onset_timing_within5s",
-            "md_order_agreement",
-        ],
-        primary_metric="thalamic_onset_timing_within5s",
+    metrics = evaluation.available()
+    ranked = rank_aggregate(
+        grid_search(
+            raw, truth,
+            param_grid={"threshold": [0.03, 0.1, 0.3, 1.0], "bias": [0.01]},
+            metric_names=metrics,
+            progress=False,
+            start_sec=truth.seizure_onset_sec,
+        ),
+        metrics,
+        param_cols=["threshold", "bias"],
     )
-    print(df.head())
+    print(ranked[["threshold", *metrics, "mean_rank"]].to_string(index=False))
+    print("best:", best_params(ranked, ["threshold", "bias"], metrics))
 
 
 if __name__ == "__main__":
