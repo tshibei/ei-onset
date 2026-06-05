@@ -3,8 +3,9 @@
 from pathlib import Path
 
 import numpy as np
+import pytest
 
-from ei_onset import GroundTruth, available, evaluate, register
+from ei_onset import GroundTruth, available, evaluate, register, validate_metric
 from ei_onset.bartolomei import Detection, DetectionResult
 
 
@@ -23,7 +24,6 @@ def _make_truth(**kwargs):
     defaults = dict(
         seizure_id="sz_001",
         thalamic_order=[frozenset({"LANT"}), frozenset({"LPLV"})],
-        thalamic_onset="LANT",
         thalamic_onset_timing_s=7.0,
         channel_map={
             "LANT": ["A1"],
@@ -217,7 +217,6 @@ def test_thalamic_onset_timing_uses_earliest_of_tied_group():
     # LMD detected very late, RMD detected on target -> earliest = RMD -> pass.
     truth = _make_truth(
         thalamic_order=[frozenset({"LMD", "RMD"}), frozenset({"LANT"})],
-        thalamic_onset=frozenset({"LMD", "RMD"}),
         thalamic_onset_timing_s=3.0,
     )
     result = _make_result([
@@ -233,7 +232,6 @@ def test_thalamic_onset_timing_tied_group_all_undetected():
     # Tied first group but neither member detected -> 0.0.
     truth = _make_truth(
         thalamic_order=[frozenset({"LMD", "RMD"}), frozenset({"LANT"})],
-        thalamic_onset=frozenset({"LMD", "RMD"}),
         thalamic_onset_timing_s=3.0,
     )
     result = _make_result([Detection("A1", 0.0, -0.5, 5.0)])
@@ -249,3 +247,32 @@ def test_custom_metric_registers_and_runs():
     assert "always_one" in available()
     result = _make_result([Detection("A1", 10.0, 9.5, 5.0)])
     assert evaluate(result, _make_truth(), ["always_one"])["always_one"] == 1.0
+
+
+def test_validate_metric_accepts_nan_return():
+    # NaN is a valid abstention, not an error.
+    validate_metric("abstainer", lambda result, truth: float("nan"))
+
+
+def test_validate_metric_rejects_non_number():
+    with pytest.raises(ValueError, match="must return a real number"):
+        validate_metric("stringy", lambda result, truth: "high")
+
+
+def test_validate_metric_rejects_bool():
+    with pytest.raises(ValueError, match="must return a real number"):
+        validate_metric("booly", lambda result, truth: True)
+
+
+def test_validate_metric_rejects_wrong_signature():
+    with pytest.raises(TypeError, match="metric\\(result, truth\\)"):
+        validate_metric("one_arg", lambda result: 1.0)
+
+
+def test_register_rejects_bad_metric_at_definition():
+    with pytest.raises(ValueError, match="must return a real number"):
+        @register("bad_at_register")
+        def _bad(result, truth):
+            return "nope"
+
+    assert "bad_at_register" not in available()

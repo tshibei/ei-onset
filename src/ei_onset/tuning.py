@@ -15,13 +15,14 @@ def grid_search(
     param_grid: dict[str, list],
     metric_names: list[str],
     *,
-    primary_metric: str | None = None,
     progress: bool = True,
+    start_sec: float | None = None,
 ) -> pd.DataFrame:
     """Run detection across a parameter grid; one row per parameter combo.
 
-    A combo that raises during detection or evaluation is recorded with NaN
-    metric scores (and a logged warning) instead of aborting the whole sweep,
+    Rows are returned in grid order; ``rank_aggregate`` is what orders combos by
+    quality. A combo that raises during detection or evaluation is recorded with
+    NaN metric scores (and a logged warning) instead of aborting the whole sweep,
     so a single bad parameter set can't kill a cohort run.
     """
     keys = list(param_grid)
@@ -32,7 +33,7 @@ def grid_search(
     ):
         params = dict(zip(keys, values, strict=True))
         try:
-            result = detect_onsets(raw, **params)
+            result = detect_onsets(raw, start_sec=start_sec, **params)
             scores = evaluate(result, truth, metric_names)
             n_detections = len(result.detections)
         except Exception as exc:
@@ -43,10 +44,7 @@ def grid_search(
             scores = {m: float("nan") for m in metric_names}
             n_detections = 0
         rows.append({**params, **scores, "n_detections": n_detections})
-    df = pd.DataFrame(rows)
-    if primary_metric:
-        df = df.sort_values(primary_metric, ascending=False).reset_index(drop=True)
-    return df
+    return pd.DataFrame(rows)
 
 
 def rank_aggregate(

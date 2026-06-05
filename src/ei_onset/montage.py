@@ -6,8 +6,7 @@ to an MNE recording to produce a C x T signal array for detection.
 Pairs are formed within (patient, region, shaft, side), so a bipolar channel
 never spans two electrode shafts or two hemispheres. Contacts that cannot form
 a same-hemisphere pair (a solo contact, or the leftover at a shaft boundary) are
-dropped. Mirrors the strict thalamus montage used in the seizure-transitions
-pipeline.
+dropped.
 """
 
 import re
@@ -19,6 +18,15 @@ import pandas as pd
 
 # Single-contact name pattern: letter shaft prefix + trailing contact number.
 _CONTACT_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
+
+
+class EmptyMontageError(ValueError):
+    """The montage produced no channels for this recording.
+
+    A recoverable, per-seizure condition (the recording simply lacks the mapped
+    contacts, or the region filter excluded everything) — distinct from a
+    structurally invalid electrodes file, which is a hard error.
+    """
 
 
 def normalize_channel_name(name: str) -> str:
@@ -127,9 +135,14 @@ def load_bids_electrodes(
     """
     tsv_path = Path(tsv_path)
     # keep_default_na=False so the literal BIDS "n/a" survives (not coerced to NaN).
-    df = pd.read_csv(tsv_path, sep="\t", keep_default_na=False).rename(
-        columns=_BIDS_COLUMN_MAP
-    )
+    raw = pd.read_csv(tsv_path, sep="\t", keep_default_na=False)
+    missing = [c for c in ("name", "region", "hemisphere") if c not in raw.columns]
+    if missing:
+        raise ValueError(
+            f"Electrodes file {tsv_path.name} is missing required BIDS column(s): "
+            f"{', '.join(missing)}. Expected name, region, hemisphere."
+        )
+    df = raw.rename(columns=_BIDS_COLUMN_MAP)
 
     if patient_id is None:
         m = _BIDS_SUBJECT_RE.match(tsv_path.name)
@@ -230,8 +243,11 @@ def montage_recording(
     :func:`ei_onset.detect_onsets`.
 
     Raises:
-        ValueError: if the montage produces no channels (e.g. no matching
-            regions, or no contact names present in the recording).
+        EmptyMontageError: if the montage produces no channels (e.g. no matching
+            regions, or no contact names present in the recording) — a
+            recoverable, per-recording condition.
+        ValueError: if the electrodes file is structurally invalid (missing
+            required columns, blank side, unparseable contact name).
     """
     electrodes = load_bids_electrodes(electrodes_tsv)
     if region_prefix:
@@ -240,7 +256,7 @@ def montage_recording(
     montage = build_montage(electrodes)
     signals, names = apply_montage(raw, montage)
     if not names:
-        raise ValueError(
+        raise EmptyMontageError(
             f"Montage from {Path(electrodes_tsv).name} produced no channels "
             f"(region_prefix={region_prefix!r}). Check the region filter and "
             f"that contact names match the recording."

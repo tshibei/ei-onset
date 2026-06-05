@@ -6,9 +6,11 @@ import pandas as pd
 import pytest
 
 from ei_onset.montage import (
+    EmptyMontageError,
     apply_montage,
     build_montage,
     load_bids_electrodes,
+    montage_recording,
     normalize_channel_name,
     to_raw,
 )
@@ -34,6 +36,37 @@ def test_load_bids_electrodes_maps_schema_and_patient_id(tmp_path):
     assert df["region"].tolist() == ["thal_ant", "thal_ant", "thal_mid", "thal_mid"]
     # "n/a" side passed through unchanged (no fallback).
     assert df["side"].tolist() == ["L", "L", "n/a", "n/a"]
+
+
+def test_load_bids_electrodes_missing_required_column_raises(tmp_path):
+    # Drop the 'region' column -> structural error, not a late KeyError.
+    tsv = tmp_path / "sub-S1_electrodes.tsv"
+    tsv.write_text("name\themisphere\nATH1\tL\nATH2\tL\n")
+    with pytest.raises(ValueError, match="region"):
+        load_bids_electrodes(tsv)
+
+
+def test_montage_recording_empty_is_recoverable_error(tmp_path):
+    # Well-formed TSV, but no contact matches the recording -> EmptyMontageError
+    # (a ValueError subclass), which io.iter_seizures treats as warn-and-skip.
+    tsv = tmp_path / "sub-S1_electrodes.tsv"
+    tsv.write_text(_BIDS_TSV)
+    info = mne.create_info(["XX1", "XX2"], sfreq=256.0, ch_types="eeg")
+    raw = mne.io.RawArray(np.zeros((2, 512)), info, verbose="ERROR")
+    with pytest.raises(EmptyMontageError):
+        montage_recording(raw, tsv, region_prefix="thal")
+
+
+def test_montage_recording_bad_schema_is_hard_error(tmp_path):
+    # Structurally invalid TSV -> plain ValueError (not EmptyMontageError), so it
+    # propagates as a hard error rather than being skipped.
+    tsv = tmp_path / "sub-S1_electrodes.tsv"
+    tsv.write_text("name\themisphere\nATH1\tL\n")
+    info = mne.create_info(["ATH1"], sfreq=256.0, ch_types="eeg")
+    raw = mne.io.RawArray(np.zeros((1, 512)), info, verbose="ERROR")
+    with pytest.raises(ValueError) as excinfo:
+        montage_recording(raw, tsv, region_prefix="thal")
+    assert not isinstance(excinfo.value, EmptyMontageError)
 
 
 def test_load_bids_electrodes_feeds_build_montage_with_na_side(tmp_path):

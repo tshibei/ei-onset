@@ -17,15 +17,18 @@ def _fig_to_data_uri(fig) -> str:
     return "data:image/png;base64," + base64.b64encode(buf.read()).decode()
 
 
-def build(raw, result: DetectionResult, output_path: Path) -> None:
+def build(
+    raw, result: DetectionResult, output_path: Path, *, title: str | None = None
+) -> None:
     """Write a self-contained HTML report."""
+    heading = title or f"ei-onset: {result.source_file.name}"
     parts: list[str] = [
         "<html><head><meta charset='utf-8'>",
         "<title>ei-onset report</title>",
         "<style>body{font-family:sans-serif;max-width:1100px;margin:2em auto;}"
         "img{max-width:100%;}h2{border-bottom:1px solid #ccc;}</style>",
         "</head><body>",
-        f"<h1>ei-onset: {result.source_file.name}</h1>",
+        f"<h1>{heading}</h1>",
         f"<p>{len(result.detections)} channels with detections.</p>",
         "<h2>Traces</h2>",
         f"<img src='{_fig_to_data_uri(viz.plot_traces_with_detections(raw, result))}'/>",

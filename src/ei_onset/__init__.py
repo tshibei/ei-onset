@@ -1,7 +1,21 @@
 """ei-onset: rapid-discharge onset detection for intracranial EEG."""
 
-from .bartolomei import Detection, DetectionResult, detect_onsets, load_recording
-from .evaluation import GroundTruth, available, evaluate, register
+from .bartolomei import (
+    Detection,
+    DetectionResult,
+    compute_EI,
+    detect_onsets,
+    ei_dataframe,
+    load_recording,
+)
+from .evaluation import (
+    GroundTruth,
+    available,
+    evaluate,
+    load_plugin,
+    register,
+    validate_metric,
+)
 from .montage import (
     apply_montage,
     build_montage,
@@ -18,9 +32,13 @@ __all__ = [
     "Detection",
     "DetectionResult",
     "detect_onsets",
+    "compute_EI",
+    "ei_dataframe",
     "load_recording",
     "GroundTruth",
     "register",
+    "validate_metric",
+    "load_plugin",
     "evaluate",
     "available",
     "grid_search",

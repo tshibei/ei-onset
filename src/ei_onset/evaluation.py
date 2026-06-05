@@ -1,29 +1,68 @@
 """Clinician-metric scorers and the metric registry."""
 
 import importlib.util
+import numbers
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
+import numpy as np
 import pandas as pd
 
-from .bartolomei import DetectionResult
+from .bartolomei import Detection, DetectionResult
 
 
 @dataclass
 class GroundTruth:
-    """Per-seizure expert annotations."""
+    """Per-seizure expert annotations available to a metric as ``truth``.
+
+    Fields fall into two groups:
+
+    **Core** — always present (from the core metadata columns and the channel-map
+    JSON, independent of which metrics run): ``seizure_id``, ``patient_id``,
+    ``recording_file``, ``seizure_start``, ``seizure_onset_sec``, ``channel_map``.
+
+    **Annotation-derived** — present only when the backing metadata column is
+    provided, which is tied to the metrics in use (see
+    :func:`required_metadata_columns`): ``thalamic_order`` (and the derived
+    ``thalamic_onset`` / ``is_md_involved``) back the order/involvement metrics;
+    ``thalamic_onset_timing_s`` backs the timing metric. When their column is
+    absent they hold defaults — ``[]`` / ``None`` / ``False`` — which are *not*
+    real annotations. A custom metric that reads these should guard for absence
+    and return ``float("nan")`` to abstain rather than scoring on a default.
+    """
 
     seizure_id: str
+    # Annotation-derived (only meaningful when the metadata column is provided).
     thalamic_order: list[frozenset[str]]
-    thalamic_onset: str | frozenset[str] | None
     thalamic_onset_timing_s: float | None
+    # Core (always present).
+    patient_id: str = ""
+    recording_file: str = ""
+    seizure_start: datetime | None = None
+    # Seizure onset in recording seconds; set by io.iter_seizures from the
+    # recording's start datetime. None until then.
+    seizure_onset_sec: float | None = None
     channel_map: dict[str, list[str]] = field(default_factory=dict)
 
     @property
+    def thalamic_onset(self) -> frozenset[str] | None:
+        """Earliest-recruited thalamic group: the first rank of `thalamic_order`.
+
+        Annotation-derived: ``None`` when ``thalamic_order`` wasn't provided,
+        which is indistinguishable from a genuinely empty order.
+        """
+        return self.thalamic_order[0] if self.thalamic_order else None
+
+    @property
     def is_md_involved(self) -> bool:
-        """True if LMD or RMD appears anywhere in `thalamic_order`."""
+        """True if LMD or RMD appears anywhere in `thalamic_order`.
+
+        Annotation-derived: ``False`` when ``thalamic_order`` wasn't provided,
+        which is indistinguishable from a real "MD not involved".
+        """
         return any(({"LMD", "RMD"} & group) for group in self.thalamic_order)
 
     @classmethod
@@ -40,24 +79,22 @@ class GroundTruth:
                 if group.strip()
             ]
 
-        def parse_onset(x):
-            """Parse a single anatomy or a '/'-delimited tied group."""
+        def parse_dt(x):
             if pd.isna(x) or not str(x).strip():
                 return None
-            s = str(x).strip()
-            if "/" in s:
-                return frozenset(p.strip() for p in s.split("/") if p.strip())
-            return s
+            return datetime.fromisoformat(str(x).strip())
 
         return cls(
             seizure_id=str(row["seizure_id"]),
             thalamic_order=parse_order(row.get("thalamic_order")),
-            thalamic_onset=parse_onset(row.get("thalamic_onset")),
             thalamic_onset_timing_s=(
                 float(row["thalamic_onset_timing_s"])
                 if pd.notna(row.get("thalamic_onset_timing_s"))
                 else None
             ),
+            patient_id=str(row.get("patient_id", "")),
+            recording_file=str(row.get("recording_file", "")),
+            seizure_start=parse_dt(row.get("seizure_start_date_time")),
             channel_map=channel_map or {},
         )
 
@@ -71,11 +108,57 @@ class Metric(Protocol):
 _REGISTRY: dict[str, Metric] = {}
 
 
+def _probe_inputs() -> tuple[DetectionResult, GroundTruth]:
+    """A minimal, well-formed (result, truth) pair to smoke-test a metric."""
+    contact = "MTH2-MTH3"
+    er_times = np.arange(0.0, 8.0, 0.25)
+    result = DetectionResult(
+        detections=[Detection(channel=contact, onset_time=2.0,
+                              alarm_time=2.5, detection_value=3.0)],
+        sfreq=256.0,
+        channel_names=[contact],
+        er_signals={contact: np.ones_like(er_times)},
+        er_times=er_times,
+        source_file=Path("probe"),
+    )
+    truth = GroundTruth(
+        seizure_id="probe",
+        thalamic_order=[frozenset({"LMD"})],
+        thalamic_onset_timing_s=1.0,
+        channel_map={"LMD": [contact]},
+    )
+    return result, truth
+
+
+def validate_metric(name: str, fn: Metric) -> None:
+    """Smoke-test a metric: callable with (result, truth) and returns a number.
+
+    Runs ``fn`` on a probe input and checks the return is a real number (NaN is
+    allowed; ``bool`` is rejected). Raises ``TypeError`` if it can't be called
+    with the metric signature, or ``ValueError`` if it returns a non-number.
+    Used by :func:`register` so a malformed user metric fails loudly at
+    registration rather than deep inside a grid sweep.
+    """
+    result, truth = _probe_inputs()
+    try:
+        value = fn(result, truth)
+    except TypeError as exc:
+        raise TypeError(
+            f"Metric {name!r} is not callable as metric(result, truth): {exc}"
+        ) from exc
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise ValueError(
+            f"Metric {name!r} must return a real number (got "
+            f"{type(value).__name__}); return float('nan') to abstain."
+        )
+
+
 def register(name: str) -> Callable[[Metric], Metric]:
-    """Decorator: register a metric under `name`."""
+    """Decorator: validate a metric and register it under `name`."""
     def decorator(fn: Metric) -> Metric:
         if name in _REGISTRY:
             raise ValueError(f"Metric {name!r} already registered")
+        validate_metric(name, fn)
         _REGISTRY[name] = fn
         return fn
     return decorator
@@ -91,6 +174,31 @@ def available() -> list[str]:
     return sorted(_REGISTRY)
 
 
+# Metadata columns each built-in metric needs beyond the core
+# (seizure_id/patient_id/recording_file/seizure_start_date_time). Custom metrics
+# are absent here, so they impose no extra column requirement.
+_METRIC_REQUIRED_COLUMNS: dict[str, tuple[str, ...]] = {
+    "thalamic_order_pairwise_agreement": ("thalamic_order",),
+    "thalamic_onset_jaccard": ("thalamic_order",),
+    "md_involvement_accuracy": ("thalamic_order",),
+    "md_order_agreement": ("thalamic_order",),
+    "thalamic_onset_timing_within5s": ("thalamic_onset_timing_s",),
+}
+
+
+def required_metadata_columns(metric_names: list[str]) -> set[str]:
+    """Metadata columns the given metrics require beyond the core set.
+
+    Order/involvement metrics need ``thalamic_order``; the onset-timing metric
+    needs ``thalamic_onset_timing_s``. Unknown (custom) metrics add nothing,
+    since their column needs can't be introspected.
+    """
+    cols: set[str] = set()
+    for name in metric_names:
+        cols.update(_METRIC_REQUIRED_COLUMNS.get(name, ()))
+    return cols
+
+
 def evaluate(
     result: DetectionResult,
     truth: GroundTruth,
@@ -101,13 +209,19 @@ def evaluate(
     return {n: get(n)(result, truth) for n in names}
 
 
-def load_plugin(path: Path) -> None:
-    """Execute a user file so its @register decorators take effect."""
+def load_plugin(path: Path) -> list[str]:
+    """Execute a user file so its @register decorators take effect.
+
+    Each metric is validated by :func:`register` as it is defined. Returns the
+    names of the metrics the plugin added to the registry.
+    """
+    before = set(_REGISTRY)
     spec = importlib.util.spec_from_file_location("user_metrics", path)
     if spec is None or spec.loader is None:
         raise ImportError(f"Could not load metrics plugin from {path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return sorted(set(_REGISTRY) - before)
 
 
 def _anatomy_to_onset(

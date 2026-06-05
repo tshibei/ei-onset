@@ -51,7 +51,7 @@ class DetectionResult:
     source_file: Path
 
     def to_dataframe(self) -> pd.DataFrame:
-            return pd.DataFrame([d.__dict__ for d in self.detections])
+        return pd.DataFrame([d.__dict__ for d in self.detections])
 
 
 def detect_onsets(
@@ -62,8 +62,15 @@ def detect_onsets(
     bias: float = 0.1,
     threshold: float = 20.0,
     picks: list[str] | None = None,
+    start_sec: float | None = None,
 ) -> DetectionResult:
-    """Detect rapid-discharge onsets per channel."""
+    """Detect rapid-discharge onsets per channel.
+
+    If ``start_sec`` is given, the Page-Hinkley change-point search runs only on
+    the energy ratio at or after that time (the seizure onset), so detections are
+    post-onset by construction. The full energy ratio is still retained for EI
+    integration and plotting.
+    """
     data = raw.get_data(picks=picks)
     sfreq = float(raw.info["sfreq"])
     ch_names = raw.ch_names if picks is None else picks
@@ -76,16 +83,19 @@ def detect_onsets(
         er, er_times = _energy_ratio(data[ch_idx], sfreq, window_sec, step_sec=step_sec)
         er_signals[ch_name] = er
 
-        alarm_idx, onset_idx = _page_hinkley(er, bias=bias, threshold=threshold)
+        mask = er_times >= start_sec if start_sec is not None else np.ones_like(er_times, bool)
+        er_det, t_det = er[mask], er_times[mask]
+
+        alarm_idx, onset_idx = _page_hinkley(er_det, bias=bias, threshold=threshold)
         if alarm_idx is None or onset_idx is None:
             continue
 
         detections.append(
             Detection(
                 channel=ch_name,
-                onset_time=float(er_times[onset_idx]),
-                alarm_time=float(er_times[alarm_idx]),
-                detection_value=float(er[onset_idx]),
+                onset_time=float(t_det[onset_idx]),
+                alarm_time=float(t_det[alarm_idx]),
+                detection_value=float(er_det[onset_idx]),
             )
         )
 
@@ -106,7 +116,7 @@ def compute_EI(
     er: np.ndarray,
     er_times: np.ndarray,
     onset_time_sec: float,
-    earliest_onset_sec: float,
+    seizure_onset_sec: float,
     *,
     summation_sec: float = EI_SUMMATION_SEC,
     tau: float = 1.0,
@@ -114,16 +124,46 @@ def compute_EI(
     """Epileptogenicity index for one channel (Bartolomei et al. 2008).
 
     EI = 1/(N_di - N_0 + tau) * sum(ER over [N_di, N_di + H]), where N_di is
-    this channel's onset time (the Page-Hinkley change point), N_0 the earliest
-    onset time across channels, and H the post-onset summation window. Channels
-    recruited earlier with stronger high-frequency energy score higher.
+    this channel's onset time (the Page-Hinkley change point), N_0 the seizure
+    onset, and H the post-onset summation window. Channels recruited earlier with
+    stronger high-frequency energy score higher. A channel detected before the
+    seizure onset (negative latency) is not engaged and returns NaN.
     """
+    latency = onset_time_sec - seizure_onset_sec
+    if latency < 0:
+        return float("nan")
     window = (er_times >= onset_time_sec) & (
         er_times < onset_time_sec + summation_sec
     )
     energy_ratio_sum = float(np.nansum(er[window]))
-    latency = onset_time_sec - earliest_onset_sec
     return energy_ratio_sum / (latency + tau)
+
+
+def ei_dataframe(result: DetectionResult, seizure_onset_sec: float) -> pd.DataFrame:
+    """Per-channel detection table with EI columns (latency from seizure onset).
+
+    Columns: the Detection fields plus ``raw_ei``, ``normalized_ei`` (negatives
+    clipped to 0 before scaling to the strongest channel), and
+    ``ei_window_truncated`` (the 5 s summation window runs past the recording).
+    """
+    df = result.to_dataframe()
+    if df.empty:
+        return df
+    df["raw_ei"] = [
+        compute_EI(
+            result.er_signals[d.channel], result.er_times,
+            d.onset_time, seizure_onset_sec,
+        )
+        for d in result.detections
+    ]
+    clipped = df["raw_ei"].clip(lower=0)
+    max_ei = float(np.nanmax(clipped)) if clipped.notna().any() else 0.0
+    df["normalized_ei"] = clipped / max_ei if max_ei > 0 else 0.0
+    recording_end = float(result.er_times[-1]) if len(result.er_times) else 0.0
+    df["ei_window_truncated"] = [
+        d.onset_time + EI_SUMMATION_SEC > recording_end for d in result.detections
+    ]
+    return df
 
 def load_recording(path: Path) -> mne.io.BaseRaw:
     """Load an EEG recording via MNE (EDF, FIF, BrainVision, ...)."""
@@ -158,30 +198,46 @@ def _energy_ratio(signal, sfreq, window_sec, step_sec):
     return er, times
 
 
-def _page_hinkley(x, *, bias, threshold):
+def _clean_series(x):
+    """Copy, drop all-NaN/flat series, fill NaNs with the median. None if unusable."""
     if len(x) < 2:
-        return None, None
-    
+        return None
     clean = x.copy().astype(np.float64)
     nans = np.isnan(clean)
     if nans.all():
-        return None, None
+        return None
     if nans.any():
         clean[nans] = np.nanmedian(clean)
     if np.nanstd(clean) < 1e-10:
+        return None
+    return clean
+
+
+def _cusum_trajectory(clean, bias):
+    """Page-Hinkley cumulative sum U[i] = U[i-1] + (x[i] - mean[0..i] - bias).
+
+    The running empirical mean is seeded with sample 0 so it isn't off by one.
+    Returns the full trajectory (no early stop) — shared by detection and the
+    diagnostic plot.
+    """
+    n = len(clean)
+    cumsum = np.zeros(n)
+    running_sum = float(clean[0])
+    for i in range(1, n):
+        running_sum += clean[i]
+        cumsum[i] = cumsum[i - 1] + clean[i] - running_sum / (i + 1) - bias
+    return cumsum
+
+
+def _page_hinkley(x, *, bias, threshold):
+    clean = _clean_series(x)
+    if clean is None:
         return None, None
 
-
-    mean = np.zeros_like(clean)
-    cumsum = np.zeros_like(clean)
+    cumsum = _cusum_trajectory(clean, bias)
     min_cumsum = 0.0
     min_idx = 0
-    running_sum = float(clean[0])  # seed with sample 0 so the mean isn't off by one
     for i in range(1, len(clean)):
-        running_sum += clean[i]
-        mean[i] = running_sum / (i + 1)  # empirical mean of clean[0..i]
-        cumsum[i] = cumsum[i - 1] + clean[i] - mean[i] - bias
-    
         if cumsum[i] < min_cumsum:
             min_cumsum = cumsum[i]
             min_idx = i

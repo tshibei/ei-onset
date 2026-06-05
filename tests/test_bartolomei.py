@@ -11,7 +11,7 @@ def test_compute_EI_matches_formula():
     er_times = np.arange(0, 10, 0.5)
     er = np.ones_like(er_times)
     # Channel detected at t=2s, earliest detection at t=1s -> latency 1s, tau 1.
-    ei = compute_EI(er, er_times, onset_time_sec=2.0, earliest_onset_sec=1.0)
+    ei = compute_EI(er, er_times, onset_time_sec=2.0, seizure_onset_sec=1.0)
     # Samples in [2.0, 7.0): t = 2.0, 2.5, ..., 6.5 -> 10 samples, each ER=1.
     expected = 10.0 / (1.0 + 1.0)
     assert ei == expected
@@ -21,8 +21,8 @@ def test_compute_EI_earliest_channel_scores_higher():
     er_times = np.arange(0, 10, 0.5)
     er = np.ones_like(er_times)
     # Same energy; the earliest-recruited channel (latency 0) outscores a later one.
-    earliest = compute_EI(er, er_times, onset_time_sec=1.0, earliest_onset_sec=1.0)
-    later = compute_EI(er, er_times, onset_time_sec=4.0, earliest_onset_sec=1.0)
+    earliest = compute_EI(er, er_times, onset_time_sec=1.0, seizure_onset_sec=1.0)
+    later = compute_EI(er, er_times, onset_time_sec=4.0, seizure_onset_sec=1.0)
     assert earliest > later
 
 
