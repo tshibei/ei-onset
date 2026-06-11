@@ -10,9 +10,9 @@ from ei_onset.tuning import best_params, rank_aggregate
 def test_grid_search_returns_one_row_per_combo(synthetic_raw):
     truth = GroundTruth(
         seizure_id="sz_001",
-        thalamic_order=[frozenset({"LANT"})],
+        thalamic_order=[frozenset({"L_thal_ant"})],
         thalamic_onset_timing_s=15.0,
-        channel_map={"LANT": ["A1"]},
+        channel_map={"L_thal_ant": ["A1"]},
     )
     df = grid_search(
         synthetic_raw, truth,

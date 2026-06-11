@@ -9,9 +9,11 @@ from ei_onset.montage import (
     EmptyMontageError,
     apply_montage,
     build_montage,
+    build_region_channel_map,
     load_bids_electrodes,
     montage_recording,
     normalize_channel_name,
+    region_label,
     to_raw,
 )
 
@@ -195,6 +197,46 @@ def test_apply_montage_raises_on_duplicate_normalized_names():
     montage = build_montage(mapping)
     with pytest.raises(ValueError, match="ambiguous"):
         apply_montage(raw, montage)
+
+
+def test_region_label_combines_hemisphere_and_region():
+    assert region_label("thal_ant", "L") == "L_thal_ant"
+    assert region_label("thal_mid", "R") == "R_thal_mid"
+    # n/a side and unknown region are dropped (no clinician token).
+    assert region_label("thal_mid", "n/a") is None
+    assert region_label("thal_unknown", "L") is None
+
+
+def test_build_region_channel_map_groups_by_token_and_keeps_survivors():
+    mapping = pd.DataFrame(
+        {
+            "patient_id": ["P1"] * 6,
+            "channel_name": ["ATH1", "ATH2", "MTH1", "MTH2", "PTH1", "PTH2"],
+            "region": ["thal_ant", "thal_ant", "thal_mid", "thal_mid",
+                       "thal_post", "thal_post"],
+            "side": ["L", "L", "R", "R", "L", "L"],
+        }
+    )
+    montage = build_montage(mapping)  # ATH1-ATH2, MTH1-MTH2, PTH1-PTH2
+
+    # PTH1-PTH2 absent from the recording -> excluded from the map.
+    cmap = build_region_channel_map(montage, keep_names=["ATH1-ATH2", "MTH1-MTH2"])
+    assert cmap == {
+        "L_thal_ant": ["ATH1-ATH2"],
+        "R_thal_mid": ["MTH1-MTH2"],
+    }
+
+
+def test_montage_recording_returns_derived_channel_map(tmp_path):
+    tsv = tmp_path / "sub-S1_electrodes.tsv"
+    tsv.write_text(_BIDS_TSV)  # ATH1/ATH2 (L thal_ant), RJ1/RJ2 (n/a thal_mid)
+    raw = _raw_from(["ATH1", "ATH2", "RJ1", "RJ2"], np.zeros((4, 200)))
+
+    montaged, cmap = montage_recording(raw, tsv, region_prefix="thal")
+
+    assert montaged.ch_names == ["ATH1-ATH2", "RJ1-RJ2"]
+    # RJ1-RJ2 has n/a side -> no token -> dropped from the map.
+    assert cmap == {"L_thal_ant": ["ATH1-ATH2"]}
 
 
 def test_to_raw_roundtrips_into_mne():
