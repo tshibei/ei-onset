@@ -1,2 +1,0 @@
-seizure_id,patient_id,recording_file,thalamic_order,thalamic_onset_timing_s,seizure_start_date_time
-1,TUT01,sub-TUT01_ieeg.edf,LPLV;LANT;LMD,1.0,2024-01-01T00:00:04+00:00

@@ -52,28 +52,47 @@ sweeping a grid against clinician annotations and picking the best per seizure
 annotated seizure onset onward, and the Epileptogenicity Index measures latency
 from that onset.
 
-Inputs (BIDS): an iEEG `.edf`, a BIDS `*_electrodes.tsv`, a metadata CSV, and a
-channel-map JSON.
+Input is a **BIDS iEEG dataset** — a directory of `sub-<id>/` folders:
 
-**Metadata CSV** — one row per seizure:
+```
+dataset/
+├── dataset_description.json
+└── sub-<id>/
+    ├── sub-<id>_scans.tsv                       # external recordings only (see below)
+    └── ieeg/
+        ├── sub-<id>_electrodes.tsv              # contact name, hemisphere, region
+        ├── sub-<id>_recording-NN_ieeg.edf       # the recording (if stored locally)
+        └── sub-<id>_recording-NN_events.tsv     # one row per seizure (below)
+```
+
+`ei-onset tune` discovers seizures by scanning for `sub-*/ieeg/*_events.tsv`;
+`patient_id` comes from the `sub-<id>` folder and the recording from the matching
+`ieeg` `.edf`. The per-region channel map is derived from the montage — each
+bipolar channel's region token is its hemisphere plus the `electrodes.tsv`
+region, e.g. `L_thal_ant` (contacts with an unknown region or no hemisphere are
+dropped).
+
+**`events.tsv`** — one row per seizure:
 
 | column | meaning |
 |---|---|
+| `seizure_onset_s` | seizure onset in seconds from the recording start |
 | `seizure_id` | seizure identifier |
-| `patient_id` | matches `sub-<patient_id>_electrodes.tsv` |
-| `recording_file` | the `.edf` (under `--recordings-root`) |
-| `thalamic_order` | recruitment order; `;` between ranks, `/` within a tie (e.g. `LPLV;LANT;LMD`). The thalamic onset is the first rank. |
+| `thalamic_order` | recruitment order; `;` between ranks, `/` within a tie (e.g. `L_thal_post;L_thal_ant;L_thal_mid`). The thalamic onset is the first rank. |
 | `thalamic_onset_timing_s` | annotated thalamic-onset latency (s) for the timing metric |
-| `seizure_start_date_time` | seizure onset, ISO 8601 — placed on the recording via the EDF start time |
 
-**Channel-map JSON** — `{patient_id: {anatomy: [bipolar contacts]}}`, e.g.
-`{"S1": {"LMD": ["MTH2-MTH3", "MTH3-MTH4"], "LPLV": ["PTH1-PTH2"]}}`.
+**External recordings** — when the `.edf` isn't stored in the dataset, each
+patient's `sub-<id>_scans.tsv` maps the recording `filename` to a relative
+`source_path`, resolved at load time as `$RECORDINGS_ROOT / source_path`:
+
+```bash
+export RECORDINGS_ROOT="/path/to/recordings"
+```
 
 Run it from the command line (prefix `uv run`, or activate `.venv` first — see Installation):
 
 ```bash
-uv run ei-onset tune metadata.csv --channel-map channel_map.json \
-    --recordings-root . --bids-root . \
+uv run ei-onset tune path/to/dataset \
     --grid threshold=0.03,0.1,0.3,1.0 --grid bias=0.01 \
     --metric thalamic_order_pairwise_agreement \
     --metric thalamic_onset_jaccard \
@@ -83,9 +102,16 @@ uv run ei-onset tune metadata.csv --channel-map channel_map.json \
     --plot --grid-diagnostic
 ```
 
-This writes `tuning.csv` (full grid), `best_params.csv` (best params per seizure),
-and `detections.csv` (per-channel detection + EI at the best params), plus
-optional `onsets_<patient>_<seizure>.png` and `cusum_<patient>_<seizure>.png`.
+By default every subject in the dataset is tuned; restrict to specific ones with
+`--subject` (comma-separated or repeated, with or without the `sub-` prefix),
+e.g. `--subject sub-01,sub-02` or `--subject S21170JL`.
+
+This writes into a `results/` folder in the dataset (override with
+`-o`/`--output-dir`): `tuning.csv` (full grid), `best_params.csv` (best params
+per seizure), `onsets.csv` (per-channel detection + EI at the best params), and
+`order.csv` (per-seizure region order by earliest onset, with the first region's
+onset latency), plus optional `onsets_<patient>_<seizure>.png` and
+`cusum_<patient>_<seizure>.png`.
 
 See [`examples/tutorial.ipynb`](examples/tutorial.ipynb) for an end-to-end
 walkthrough and [`examples/`](examples/) for runnable scripts.
@@ -113,7 +139,7 @@ Per Bartolomei et al. (2008):
 
 $$EI_i = \frac{1}{N_{di} - N_0 + \tau} \cdot \sum_{n=N_{di}}^{N_{di} + H} ER_i[n]$$
 
-where $N_{di}$ is the detection time on channel $i$, $N_0$ is the annotated seizure onset (from `seizure_start_date_time`), $\tau$ guards against division by zero, and $H$ is the energy summation window in seconds. A channel detected before the seizure onset is not engaged (EI is NaN). Channels recruited earlier with stronger high-frequency energy score higher. Following the values in the cited paper, $\tau$ is defined as 1, and $H$ is defined as five seconds. 
+where $N_{di}$ is the detection time on channel $i$, $N_0$ is the annotated seizure onset (`seizure_onset_s` in the recording's `events.tsv`), $\tau$ guards against division by zero, and $H$ is the energy summation window in seconds. A channel detected before the seizure onset is not engaged (EI is NaN). Channels recruited earlier with stronger high-frequency energy score higher. Following the values in the cited paper, $\tau$ is defined as 1, and $H$ is defined as five seconds. 
 
 ### Hyperparameter tuning via rank aggregation
 
@@ -123,7 +149,7 @@ The detector's swept parameters are the drift `bias` (ν) and `threshold` (λ). 
 2. **Onset correctness** — does the predicted earliest channel(s) match the annotated first channel(s)?
 3. **MD involvement** — does the involvement set match the annotated yes/no for MD thalamus recruitment?
 4. **Onset timing** — is the predicted thalamic site onset within 5 seconds of the annotated onset?
-5. **MD order** — pairwise order + involvement agreement for the (LMD, RMD) pair (which MD side first, or simultaneous), with partial credit for near-misses
+5. **MD order** — pairwise order + involvement agreement for the two MD (medial-dorsal, `L_thal_mid`/`R_thal_mid`) sides (which side first, or simultaneous), with partial credit for near-misses
 
 Candidates are ranked within each metric per seizure (ties share the average rank), then ranks are averaged across metrics, skipping any metric that is NaN for a candidate. The configuration with the lowest mean rank wins per seizure. This linear mean-rank aggregation is equivalent to a Borda count when every metric scores every candidate without ties. Aggregation is per-seizure; there is no cross-seizure roll-up.
 
@@ -145,10 +171,10 @@ better**; return `float("nan")` to abstain on a seizure (it is skipped when
 ranks are averaged).
 
 The `truth` it receives has **core** fields that are always present
-(`seizure_id`, `patient_id`, `recording_file`, `seizure_start`,
-`seizure_onset_sec`, `channel_map`) and **annotation-derived** fields that exist
-only when their metadata column — and the metric that needs it — is in use
-(`thalamic_order` with the derived `thalamic_onset` / `is_md_involved`, and
+(`seizure_id`, `patient_id`, `recording_file`, `seizure_onset_sec`,
+`channel_map`) and **annotation-derived** fields that exist only when their
+`events.tsv` column — and the metric that needs it — is in use (`thalamic_order`
+with the derived `thalamic_onset` / `is_md_involved`, and
 `thalamic_onset_timing_s`). If your metric reads an annotation that wasn't
 provided, abstain with `float("nan")` rather than scoring on its default.
 
@@ -172,7 +198,7 @@ passed to `grid_search` / `rank_aggregate`. From the CLI, put it in an importabl
 file and pass `--metrics-file`, then select it with `--metric`:
 
 ```bash
-uv run ei-onset tune metadata.csv --channel-map channel_map.json \
+uv run ei-onset tune path/to/dataset \
     --metric thalamic_order_pairwise_agreement \
     --metric n_thalamic_detections \
     --metrics-file my_metrics.py
@@ -202,8 +228,8 @@ ei-onset/
 │       ├── bartolomei.py        # Energy ratio + Page-Hinkley CUSUM + EI (the published method)
 │       ├── evaluation.py        # Ground truth + clinician-metric scorers
 │       ├── tuning.py            # Grid search + rank aggregation
-│       ├── io.py                # Cohort metadata / channel-map / seizure-onset loader
-│       ├── montage.py           # Bipolar montage from BIDS electrodes.tsv
+│       ├── io.py                # BIDS dataset discovery (events.tsv) + recording loader
+│       ├── montage.py           # Bipolar montage + region channel map from BIDS electrodes.tsv
 │       ├── visualization.py     # Traces, ER, propagation, CUSUM diagnostic
 │       ├── report.py            # Self-contained HTML report
 │       └── cli.py               # `ei-onset tune`
@@ -213,7 +239,7 @@ ei-onset/
     ├── custom_metric.ipynb      # write a user-defined metric
     ├── custom_metric_plugin.py  # importable metric for `tune --metrics-file`
     ├── tutorial.ipynb           # end-to-end walkthrough
-    └── tutorial_data/           # synthetic fixture (recording, electrodes, metadata, map)
+    └── tutorial_data/           # synthetic BIDS fixture (recording, electrodes, events)
 ```
 
 ## Testing

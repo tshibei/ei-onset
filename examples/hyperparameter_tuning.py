@@ -14,13 +14,7 @@ DATA = Path("examples/tutorial_data")
 
 
 def main():
-    (raw, truth), = io_mod.iter_seizures(
-        DATA / "tutorial_metadata.csv",
-        DATA / "tutorial_channel_map.json",
-        DATA,
-        bids_root=DATA,
-        region_prefix="thal",
-    )
+    (raw, truth), = io_mod.iter_seizures(DATA, region_prefix="thal")
     metrics = evaluation.available()
     ranked = rank_aggregate(
         grid_search(

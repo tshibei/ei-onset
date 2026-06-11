@@ -1,8 +1,0 @@
-{
-  "TUT01": {
-    "LANT": ["ATH1-ATH2"],
-    "LMD": ["MTH2-MTH3", "MTH3-MTH4"],
-    "LPLV": ["PTH1-PTH2"],
-    "RMD": []
-  }
-}

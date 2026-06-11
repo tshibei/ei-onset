@@ -15,11 +15,17 @@ import numpy as np
 from scipy.signal import butter, sosfiltfilt
 
 HERE = Path(__file__).parent
+IEEG = HERE / "sub-TUT01" / "ieeg"  # BIDS: sub-<id>/ieeg/
 SFREQ = 256.0
 DURATION_S = 20.0
-# Recording start datetime. tutorial_metadata.csv sets seizure_start_date_time to
-# this + 4 s (just before the 5-7 s bursts), so seizure_onset_sec = 4.0 s.
+# Recording start datetime; the seizure onset is 4 s in (just before the 5-7 s
+# bursts), recorded directly as seizure_onset_s = 4.0 in the events file.
 MEAS_DATE = datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+SEIZURE_ONSET_S = 4.0
+# Annotation for the synthetic seizure (matches the staggered bursts: posterior
+# -> anterior -> medial). Region tokens are {L,R}_{electrodes-region}.
+THALAMIC_ORDER = "L_thal_post;L_thal_ant;L_thal_mid"
+THALAMIC_ONSET_TIMING_S = 1.0  # first thalamic onset (5 s) - seizure onset (4 s)
 # Baseline low-pass cutoff (Hz): below the fast band (12.4 Hz) so the baseline
 # energy ratio is low and flat -> a gamma burst stands out and small detection
 # thresholds (like the package defaults) work.
@@ -74,17 +80,28 @@ def main() -> None:
         s = int(onset * SFREQ)
         data[r, s : s + bl] += amp * np.sin(2 * np.pi * BURST_HZ * t)
 
+    IEEG.mkdir(parents=True, exist_ok=True)
+
     info = mne.create_info(names, SFREQ, ch_types="eeg")
     raw = mne.io.RawArray(data, info, verbose="ERROR")
     raw.set_meas_date(MEAS_DATE)
-    raw.export(HERE / "sub-TUT01_ieeg.edf", fmt="edf", overwrite=True, verbose="ERROR")
+    raw.export(
+        IEEG / "sub-TUT01_recording-01_ieeg.edf",
+        fmt="edf", overwrite=True, verbose="ERROR",
+    )
 
     lines = ["name\tx\ty\tz\tsize\tgroup\themisphere\ttype\tregion"]
     for name, group, hemi, region in CONTACTS:
         lines.append(f"{name}\tn/a\tn/a\tn/a\tn/a\t{group}\t{hemi}\tdepth\t{region}")
-    (HERE / "sub-TUT01_electrodes.tsv").write_text("\n".join(lines) + "\n")
+    (IEEG / "sub-TUT01_electrodes.tsv").write_text("\n".join(lines) + "\n")
 
-    print("wrote sub-TUT01_ieeg.edf and sub-TUT01_electrodes.tsv")
+    # BIDS events.tsv: one row per seizure (onset in seconds + annotations).
+    (IEEG / "sub-TUT01_recording-01_events.tsv").write_text(
+        "seizure_onset_s\tseizure_id\tthalamic_order\tthalamic_onset_timing_s\n"
+        f"{SEIZURE_ONSET_S}\t1\t{THALAMIC_ORDER}\t{THALAMIC_ONSET_TIMING_S}\n"
+    )
+
+    print("wrote sub-TUT01/ieeg/ recording, electrodes, and events.tsv")
 
 
 if __name__ == "__main__":

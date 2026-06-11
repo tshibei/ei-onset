@@ -3,7 +3,7 @@
 A plugin file is just a Python module that registers one or more metrics with
 ``@register`` at import time. Point the CLI at it:
 
-    ei-onset tune metadata.csv --channel-map map.json \\
+    ei-onset tune path/to/dataset \\
         --metric n_thalamic_detections \\
         --metrics-file examples/custom_metric_plugin.py
 
