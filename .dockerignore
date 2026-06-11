@@ -21,3 +21,5 @@ docs/methodology.md
 **/.DS_Store
 examples/data/*
 notebooks/*.tmp.ipynb
+scripts
+*.tmp.*

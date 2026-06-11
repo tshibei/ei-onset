@@ -241,3 +241,6 @@ examples/tutorial_data/*.csv
 !examples/tutorial_data/tutorial_metadata.csv
 examples/tutorial_data/*.png
 examples/tutorial_data/*.html
+
+# Run outputs always land in a results/ folder beside the data
+**/results/
