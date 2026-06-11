@@ -3,7 +3,10 @@
 from .bartolomei import (
     Detection,
     DetectionResult,
+    EnergyRatio,
     compute_EI,
+    compute_energy_ratio,
+    detect_from_energy_ratio,
     detect_onsets,
     ei_dataframe,
     load_recording,
@@ -31,7 +34,10 @@ __version__ = "0.1.0"
 __all__ = [
     "Detection",
     "DetectionResult",
+    "EnergyRatio",
     "detect_onsets",
+    "compute_energy_ratio",
+    "detect_from_energy_ratio",
     "compute_EI",
     "ei_dataframe",
     "load_recording",

@@ -5,8 +5,12 @@ from itertools import product
 import pandas as pd
 from tqdm import tqdm
 
-from .bartolomei import detect_onsets
+from .bartolomei import compute_energy_ratio, detect_from_energy_ratio
 from .evaluation import GroundTruth, evaluate
+
+# Grid keys that change the energy-ratio feature (so it must be recomputed);
+# everything else (bias, threshold) only affects the cheap CUSUM.
+_ER_PARAMS = ("window_sec", "step_sec")
 
 
 def grid_search(
@@ -20,6 +24,11 @@ def grid_search(
 ) -> pd.DataFrame:
     """Run detection across a parameter grid; one row per parameter combo.
 
+    The energy ratio (the costly, parameter-free FFT step) is computed once per
+    distinct feature config and reused across the sweep; only the cheap
+    Page-Hinkley CUSUM reruns per ``(bias, threshold)``. When the grid sweeps
+    only CUSUM params (the usual case) the energy ratio is computed exactly once.
+
     Rows are returned in grid order; ``rank_aggregate`` is what orders combos by
     quality. A combo that raises during detection or evaluation is recorded with
     NaN metric scores (and a logged warning) instead of aborting the whole sweep,
@@ -27,13 +36,21 @@ def grid_search(
     """
     keys = list(param_grid)
     combos = list(product(*param_grid.values()))
+    er_cache: dict[tuple, object] = {}  # (window_sec, step_sec) -> EnergyRatio
     rows = []
     for values in tqdm(
         combos, desc=f"grid_search[{truth.seizure_id}]", disable=not progress
     ):
         params = dict(zip(keys, values, strict=True))
+        er_kwargs = {k: params[k] for k in _ER_PARAMS if k in params}
+        cusum_kwargs = {k: v for k, v in params.items() if k not in _ER_PARAMS}
         try:
-            result = detect_onsets(raw, start_sec=start_sec, **params)
+            er_key = tuple(params.get(k) for k in _ER_PARAMS)
+            if er_key not in er_cache:
+                er_cache[er_key] = compute_energy_ratio(raw, **er_kwargs)
+            result = detect_from_energy_ratio(
+                er_cache[er_key], start_sec=start_sec, **cusum_kwargs
+            )
             scores = evaluate(result, truth, metric_names)
             n_detections = len(result.detections)
         except Exception as exc:

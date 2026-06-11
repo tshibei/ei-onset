@@ -23,7 +23,8 @@ BANDS: dict[str, tuple[float, float]] = {
 ER_FAST_BANDS = ("beta", "gamma")
 ER_SLOW_BANDS = ("theta", "alpha")
 
-WINDOW_SEC = 1.0
+# Energy-ratio sliding window: 0.5 s window, 0.25 s step.
+WINDOW_SEC = 0.5
 STEP_SEC = 0.25
 
 # Post-detection window (seconds) over which the energy ratio is summed for EI.
@@ -54,37 +55,81 @@ class DetectionResult:
         return pd.DataFrame([d.__dict__ for d in self.detections])
 
 
-def detect_onsets(
+@dataclass
+class EnergyRatio:
+    """Per-channel energy-ratio signals for one recording (parameter-free).
+
+    This is the costly, parameter-independent part of detection. Computing it
+    once and sweeping the cheap Page-Hinkley CUSUM over it (see
+    :func:`detect_from_energy_ratio`) avoids recomputing the FFTs for every
+    ``(bias, threshold)`` combination in a grid search.
+    """
+
+    er_signals: dict[str, np.ndarray]
+    er_times: np.ndarray
+    sfreq: float
+    channel_names: list[str]
+    source_file: Path
+
+
+def compute_energy_ratio(
     raw: mne.io.BaseRaw,
     *,
     window_sec: float = WINDOW_SEC,
     step_sec: float = STEP_SEC,
-    bias: float = 0.1,
-    threshold: float = 20.0,
     picks: list[str] | None = None,
-    start_sec: float | None = None,
-) -> DetectionResult:
-    """Detect rapid-discharge onsets per channel.
+) -> EnergyRatio:
+    """Sliding-window energy ratio per channel — the costly, param-free step.
 
-    If ``start_sec`` is given, the Page-Hinkley change-point search runs only on
-    the energy ratio at or after that time (the seizure onset), so detections are
-    post-onset by construction. The full energy ratio is still retained for EI
-    integration and plotting.
+    An FFT per window per channel; depends only on the signal, not on the
+    detector parameters, so it can be computed once and reused across a sweep.
     """
     data = raw.get_data(picks=picks)
     sfreq = float(raw.info["sfreq"])
-    ch_names = raw.ch_names if picks is None else picks
+    ch_names = list(raw.ch_names if picks is None else picks)
 
-    detections: list[Detection] = []
     er_signals: dict[str, np.ndarray] = {}
     er_times = np.array([])
-
     for ch_idx, ch_name in enumerate(ch_names):
         er, er_times = _energy_ratio(data[ch_idx], sfreq, window_sec, step_sec=step_sec)
         er_signals[ch_name] = er
 
-        mask = er_times >= start_sec if start_sec is not None else np.ones_like(er_times, bool)
-        er_det, t_det = er[mask], er_times[mask]
+    return EnergyRatio(
+        er_signals=er_signals,
+        er_times=er_times,
+        sfreq=sfreq,
+        channel_names=ch_names,
+        source_file=(
+            Path(raw.filenames[0])
+            if raw.filenames and raw.filenames[0]
+            else Path("unknown")
+        ),
+    )
+
+
+def detect_from_energy_ratio(
+    er: EnergyRatio,
+    *,
+    bias: float = 0.1,
+    threshold: float = 20.0,
+    start_sec: float | None = None,
+) -> DetectionResult:
+    """Page-Hinkley change-point search over a precomputed energy ratio.
+
+    If ``start_sec`` is given, the search runs only on the energy ratio at or
+    after that time (the seizure onset), so detections are post-onset by
+    construction. The full energy ratio is retained for EI integration/plotting.
+    """
+    er_times = er.er_times
+    detections: list[Detection] = []
+    for ch_name in er.channel_names:
+        er_sig = er.er_signals[ch_name]
+        mask = (
+            er_times >= start_sec
+            if start_sec is not None
+            else np.ones_like(er_times, dtype=bool)
+        )
+        er_det, t_det = er_sig[mask], er_times[mask]
 
         alarm_idx, onset_idx = _page_hinkley(er_det, bias=bias, threshold=threshold)
         if alarm_idx is None or onset_idx is None:
@@ -101,15 +146,35 @@ def detect_onsets(
 
     return DetectionResult(
         detections=sorted(detections, key=lambda d: d.onset_time),
-        sfreq=sfreq,
-        channel_names=list(ch_names),
-        er_signals=er_signals,
+        sfreq=er.sfreq,
+        channel_names=list(er.channel_names),
+        er_signals=er.er_signals,
         er_times=er_times,
-        source_file=(
-            Path(raw.filenames[0])
-            if raw.filenames and raw.filenames[0]
-            else Path("unknown")
-        ),
+        source_file=er.source_file,
+    )
+
+
+def detect_onsets(
+    raw: mne.io.BaseRaw,
+    *,
+    window_sec: float = WINDOW_SEC,
+    step_sec: float = STEP_SEC,
+    bias: float = 0.1,
+    threshold: float = 20.0,
+    picks: list[str] | None = None,
+    start_sec: float | None = None,
+) -> DetectionResult:
+    """Detect rapid-discharge onsets per channel (energy ratio + Page-Hinkley).
+
+    Thin wrapper over :func:`compute_energy_ratio` + :func:`detect_from_energy_ratio`.
+    For a parameter sweep, call those two directly so the energy ratio is
+    computed once (see :func:`ei_onset.tuning.grid_search`).
+    """
+    er = compute_energy_ratio(
+        raw, window_sec=window_sec, step_sec=step_sec, picks=picks
+    )
+    return detect_from_energy_ratio(
+        er, bias=bias, threshold=threshold, start_sec=start_sec
     )
 
 def compute_EI(
