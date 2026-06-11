@@ -1,8 +1,8 @@
 """Command-line interface: `ei-onset tune`.
 
-Tuning is the only workflow: it sweeps detector parameters per seizure against a
-metadata CSV of ground truth, picks the best parameters, and emits the detection
-+ EI table computed at those best parameters.
+Tuning is the only workflow: it sweeps detector parameters per seizure across a
+BIDS dataset, picks the best parameters, and writes the detection + EI tables
+computed at those best parameters.
 """
 
 from pathlib import Path
@@ -42,15 +42,24 @@ def tune(
         ..., exists=True, file_okay=False,
         help="BIDS dataset directory (sub-*/ieeg/*_events.tsv).",
     ),
-    grid: list[str] = typer.Option(..., "--grid", help="key=v1,v2,..."),
-    metric: list[str] = typer.Option(..., "--metric"),
-    metrics_file: Path | None = typer.Option(None, "--metrics-file"),
+    grid: list[str] = typer.Option(
+        ...,
+        help="Detector parameter to sweep, as KEY=v1,v2,...; pass once per "
+             "parameter. Keys are 'threshold' (the Page-Hinkley alarm threshold) "
+             "and 'bias' (the CUSUM drift); detection runs at every combination "
+             "of the listed values. "
+             "Example: --grid threshold=0.03,0.1,0.3,1.0 --grid bias=0.01",
+    ),
+    metric: list[str] = typer.Option(
+        ..., help="Clinician metric to optimize; pass once per metric."
+    ),
+    metrics_file: Path | None = typer.Option(None),
     subject: list[str] | None = typer.Option(
-        None, "--subject",
+        None,
         help="Restrict to these subjects (comma-separated or repeated), e.g. "
              "sub-01,sub-02 or sub-01. Default: all subjects in the dataset.",
     ),
-    region_prefix: str = typer.Option("thal", "--region-prefix"),
+    region_prefix: str = typer.Option("thal"),
     output_dir: Path | None = typer.Option(
         None, "-o", "--output-dir",
         help="Directory for outputs (default: <dataset>/results).",
