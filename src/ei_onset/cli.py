@@ -38,18 +38,23 @@ def _parse_grid(values: list[str]) -> dict[str, list]:
 
 @app.command()
 def tune(
-    metadata: Path = typer.Argument(..., exists=True, readable=True),
-    channel_map: Path = typer.Option(..., "--channel-map", exists=True),
-    recordings_root: Path = typer.Option(Path("."), "--recordings-root"),
+    dataset: Path = typer.Argument(
+        ..., exists=True, file_okay=False,
+        help="BIDS dataset directory (sub-*/ieeg/*_events.tsv).",
+    ),
     grid: list[str] = typer.Option(..., "--grid", help="key=v1,v2,..."),
     metric: list[str] = typer.Option(..., "--metric"),
     metrics_file: Path | None = typer.Option(None, "--metrics-file"),
-    bids_root: Path | None = typer.Option(
-        None, "--bids-root", exists=True,
-        help="BIDS root; if given, detect on each patient's bipolar montage.",
+    subject: list[str] | None = typer.Option(
+        None, "--subject",
+        help="Restrict to these subjects (comma-separated or repeated), e.g. "
+             "sub-01,sub-02 or sub-01. Default: all subjects in the dataset.",
     ),
     region_prefix: str = typer.Option("thal", "--region-prefix"),
-    output: Path = typer.Option(Path("tuning.csv"), "-o", "--output"),
+    output_dir: Path | None = typer.Option(
+        None, "-o", "--output-dir",
+        help="Directory for outputs (default: <dataset>/results).",
+    ),
     plot: bool = typer.Option(
         False, "--plot", help="Write onsets_<patient>_<seizure>.png per seizure."
     ),
@@ -61,33 +66,46 @@ def tune(
         help="Write cusum_<patient>_<seizure>.png CUSUM diagnostic per seizure.",
     ),
 ) -> None:
-    """Tune parameters per seizure against a metadata CSV of ground truth.
+    """Tune detector parameters per seizure against a BIDS dataset.
 
-    Writes (beside -o): the full-grid ``tuning.csv``, ``best_params.csv``, and
-    ``detections.csv`` (per-channel detection + EI at the best params).
+    Seizures are discovered from ``sub-*/ieeg/*_events.tsv`` under ``dataset``;
+    external recordings are resolved via each patient's ``scans.tsv`` and the
+    ``RECORDINGS_ROOT`` environment variable.
+
+    Writes into the output directory (``--output-dir``, default
+    ``<dataset>/results``): the full-grid ``tuning.csv``, ``best_params.csv``,
+    ``onsets.csv`` (per-channel detection + EI at the best params), and
+    ``order.csv`` (per-seizure region order by earliest onset).
     """
     if metrics_file is not None:
         evaluation.load_plugin(metrics_file)
 
     param_grid = _parse_grid(grid)
     param_cols = list(param_grid)
-    out_dir = output.parent
+    # Comma-separated and/or repeated --subject -> a flat list (None = all).
+    subjects = (
+        [s.strip() for spec in subject for s in spec.split(",") if s.strip()]
+        or None
+    ) if subject else None
+    out_dir = output_dir if output_dir is not None else dataset / "results"
     out_dir.mkdir(parents=True, exist_ok=True)
+    # The region order/timing mirror the thalamic_* event columns when the
+    # run is thalamus-focused (the default region prefix).
+    is_thalamic = bool(region_prefix) and region_prefix.lower().startswith("thal")
 
     def _seizures():
-        # Convert structural input errors (bad metadata/JSON/electrodes schema)
-        # into a clean CLI message; per-seizure issues already warn-and-skip.
+        # Convert structural input errors (bad events/electrodes schema) into a
+        # clean CLI message; per-seizure issues already warn-and-skip.
         try:
             yield from io_mod.iter_seizures(
-                metadata, channel_map, recordings_root,
-                bids_root=bids_root, region_prefix=region_prefix or None,
-                metric_names=metric,
+                dataset, subjects=subjects,
+                region_prefix=region_prefix or None, metric_names=metric,
             )
         except ValueError as exc:
             typer.echo(f"Error: {exc}", err=True)
             raise typer.Exit(1) from exc
 
-    grid_rows, best_rows, detection_rows = [], [], []
+    grid_rows, best_rows, detection_rows, order_rows = [], [], [], []
     for raw, truth in _seizures():
         onset_sec = truth.seizure_onset_sec
         ranked = tuning.rank_aggregate(
@@ -122,6 +140,22 @@ def tune(
         det.insert(0, "patient_id", truth.patient_id)
         detection_rows.append(det)
 
+        # Region order: earliest onset per region (min over its bipolar channels).
+        order_str, onset_timing = evaluation.region_order(
+            result, truth.channel_map, onset_sec
+        )
+        order_row = {
+            "patient_id": truth.patient_id,
+            "seizure_id": truth.seizure_id,
+            "seizure_onset_s": truth.seizure_onset_sec,
+            "order": order_str,
+            "onset_timing_s": onset_timing,
+        }
+        if is_thalamic:
+            order_row["thalamic_order"] = order_str
+            order_row["thalamic_onset_timing_s"] = onset_timing
+        order_rows.append(order_row)
+
         tag = f"{truth.patient_id}_{truth.seizure_id}"
         title = f"{truth.patient_id} seizure {truth.seizure_id}"
         if plot:
@@ -144,17 +178,27 @@ def tune(
             fig.savefig(out_dir / f"cusum_{tag}.png", dpi=130, bbox_inches="tight")
             plt.close(fig)
 
+    if not grid_rows:
+        typer.echo(
+            "Error: no seizures to tune. Check the dataset path and --subject.",
+            err=True,
+        )
+        raise typer.Exit(1)
+
     combined = pd.concat(grid_rows, ignore_index=True)
-    combined.to_csv(output, index=False)
-    typer.echo(f"Wrote {len(combined)} grid rows to {output}")
+    tuning_path = out_dir / "tuning.csv"
+    combined.to_csv(tuning_path, index=False)
+    typer.echo(f"Wrote {len(combined)} grid rows to {tuning_path}")
 
     if best_rows:
         pd.DataFrame(best_rows).to_csv(out_dir / "best_params.csv", index=False)
         det_df = pd.concat(detection_rows, ignore_index=True)
-        det_df.to_csv(out_dir / "detections.csv", index=False)
+        det_df.to_csv(out_dir / "onsets.csv", index=False)
+        pd.DataFrame(order_rows).to_csv(out_dir / "order.csv", index=False)
         typer.echo(
-            f"Wrote {len(best_rows)} best-param rows to {out_dir / 'best_params.csv'}; "
-            f"{len(det_df)} detection rows to {out_dir / 'detections.csv'}"
+            f"Wrote {len(best_rows)} best-param rows to {out_dir / 'best_params.csv'}\n"
+            f"Wrote {len(det_df)} onset rows to {out_dir / 'onsets.csv'}\n"
+            f"Wrote {len(order_rows)} order rows to {out_dir / 'order.csv'}"
         )
     else:
         typer.echo("No best params (every seizure had all-NaN metrics).", err=True)

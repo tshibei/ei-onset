@@ -217,6 +217,46 @@ def apply_montage(
     return np.vstack(signals).astype(data.dtype), names
 
 
+def region_label(region: str, side: str) -> str | None:
+    """Region token for a montage ``(region, side)``, or ``None`` to drop.
+
+    Joins the hemisphere and the BIDS region verbatim as ``"{L|R}_{region}"``,
+    e.g. ``("thal_ant", "L") -> "L_thal_ant"``. Returns ``None`` when the side is
+    not a single hemisphere (e.g. ``n/a``) or the region is unknown (any region
+    containing ``"unknown"``), so those channels never enter the region order or
+    the metrics.
+    """
+    region = str(region).strip()
+    hemi = str(side).strip().upper()
+    if hemi not in ("L", "R") or "unknown" in region.lower():
+        return None
+    return f"{hemi}_{region}"
+
+
+def build_region_channel_map(
+    montage: pd.DataFrame, keep_names: list[str] | None = None
+) -> dict[str, list[str]]:
+    """Group bipolar channels by region token.
+
+    Maps each region token (e.g. ``L_thal_ant``) to the bipolar channel names of
+    that region+hemisphere via :func:`region_label`; channels with no label are
+    dropped. If ``keep_names`` is given, only those channels are kept (the
+    survivors of :func:`apply_montage` after dropping contacts absent from the
+    recording), so the map matches the channels actually detected on.
+    """
+    survivors = set(keep_names) if keep_names is not None else None
+    cmap: dict[str, list[str]] = {}
+    for row in montage.itertuples(index=False):
+        name = row.bipolar_channel_name
+        if survivors is not None and name not in survivors:
+            continue
+        label = region_label(row.region, row.side)
+        if label is None:
+            continue
+        cmap.setdefault(label, []).append(name)
+    return cmap
+
+
 def to_raw(
     signals: np.ndarray, names: list[str], sfreq: float
 ) -> mne.io.RawArray:
@@ -233,14 +273,16 @@ def montage_recording(
     electrodes_tsv: Path,
     *,
     region_prefix: str | None = "thal",
-) -> mne.io.RawArray:
+) -> tuple[mne.io.RawArray, dict[str, list[str]]]:
     """Build and apply a bipolar montage to a recording in one call.
 
     Loads the BIDS ``electrodes.tsv``, optionally keeps only regions whose name
     starts with ``region_prefix`` (default ``"thal"``; ``None``/``""`` keeps
     all), builds the overlapping bipolar montage, applies it to ``raw``, and
-    returns a new :class:`mne.io.RawArray` of the bipolar signals — ready for
-    :func:`ei_onset.detect_onsets`.
+    returns ``(montaged_raw, channel_map)``: a new :class:`mne.io.RawArray` of
+    the bipolar signals (ready for :func:`ei_onset.detect_onsets`) and the
+    region token -> bipolar channel map derived from the montage (see
+    :func:`build_region_channel_map`), restricted to the channels that survived.
 
     Raises:
         EmptyMontageError: if the montage produces no channels (e.g. no matching
@@ -261,4 +303,5 @@ def montage_recording(
             f"(region_prefix={region_prefix!r}). Check the region filter and "
             f"that contact names match the recording."
         )
-    return to_raw(signals, names, sfreq=float(raw.info["sfreq"]))
+    channel_map = build_region_channel_map(montage, keep_names=names)
+    return to_raw(signals, names, sfreq=float(raw.info["sfreq"])), channel_map

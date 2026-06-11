@@ -13,6 +13,27 @@ import pandas as pd
 
 from .bartolomei import Detection, DetectionResult
 
+# Region tokens for the medial-dorsal thalamus, per hemisphere. Region tokens
+# are "{L|R}_{bids_region}" (see montage.region_label); MD is thal_mid.
+LMD = "L_thal_mid"
+RMD = "R_thal_mid"
+
+
+def parse_order(x) -> list[frozenset[str]]:
+    """Parse an order string into ranked groups: ';' ranks, '/' ties."""
+    if pd.isna(x) or not str(x).strip():
+        return []
+    return [
+        frozenset(s.strip() for s in group.split("/") if s.strip())
+        for group in str(x).split(";")
+        if group.strip()
+    ]
+
+
+def _opt_float(x) -> float | None:
+    """Float value, or None when missing/blank."""
+    return float(x) if pd.notna(x) else None
+
 
 @dataclass
 class GroundTruth:
@@ -58,27 +79,17 @@ class GroundTruth:
 
     @property
     def is_md_involved(self) -> bool:
-        """True if LMD or RMD appears anywhere in `thalamic_order`.
+        """True if either MD region appears anywhere in `thalamic_order`.
 
         Annotation-derived: ``False`` when ``thalamic_order`` wasn't provided,
         which is indistinguishable from a real "MD not involved".
         """
-        return any(({"LMD", "RMD"} & group) for group in self.thalamic_order)
+        return any(({LMD, RMD} & group) for group in self.thalamic_order)
 
     @classmethod
     def from_row(
         cls, row: pd.Series, channel_map: dict[str, list[str]] | None = None
     ) -> "GroundTruth":
-        def parse_order(x):
-            """Split ';' between ranks and '/' within a tie group."""
-            if pd.isna(x) or not str(x).strip():
-                return []
-            return [
-                frozenset(s.strip() for s in group.split("/") if s.strip())
-                for group in str(x).split(";")
-                if group.strip()
-            ]
-
         def parse_dt(x):
             if pd.isna(x) or not str(x).strip():
                 return None
@@ -87,14 +98,36 @@ class GroundTruth:
         return cls(
             seizure_id=str(row["seizure_id"]),
             thalamic_order=parse_order(row.get("thalamic_order")),
-            thalamic_onset_timing_s=(
-                float(row["thalamic_onset_timing_s"])
-                if pd.notna(row.get("thalamic_onset_timing_s"))
-                else None
-            ),
+            thalamic_onset_timing_s=_opt_float(row.get("thalamic_onset_timing_s")),
             patient_id=str(row.get("patient_id", "")),
             recording_file=str(row.get("recording_file", "")),
             seizure_start=parse_dt(row.get("seizure_start_date_time")),
+            channel_map=channel_map or {},
+        )
+
+    @classmethod
+    def from_events_row(
+        cls,
+        row: pd.Series,
+        *,
+        patient_id: str,
+        recording_file: str,
+        channel_map: dict[str, list[str]] | None = None,
+    ) -> "GroundTruth":
+        """Build ground truth from a BIDS ``events.tsv`` row.
+
+        Onset is the ``seizure_onset_s`` column (seconds from the recording
+        start); ``patient_id`` and ``recording_file`` come from the BIDS layout,
+        not the row. ``channel_map`` is usually set later, from the montage.
+        """
+        return cls(
+            seizure_id=str(row["seizure_id"]),
+            thalamic_order=parse_order(row.get("thalamic_order")),
+            thalamic_onset_timing_s=_opt_float(row.get("thalamic_onset_timing_s")),
+            patient_id=str(patient_id),
+            recording_file=str(recording_file),
+            seizure_start=None,
+            seizure_onset_sec=float(row["seizure_onset_s"]),
             channel_map=channel_map or {},
         )
 
@@ -123,9 +156,9 @@ def _probe_inputs() -> tuple[DetectionResult, GroundTruth]:
     )
     truth = GroundTruth(
         seizure_id="probe",
-        thalamic_order=[frozenset({"LMD"})],
+        thalamic_order=[frozenset({LMD})],
         thalamic_onset_timing_s=1.0,
-        channel_map={"LMD": [contact]},
+        channel_map={LMD: [contact]},
     )
     return result, truth
 
@@ -174,9 +207,9 @@ def available() -> list[str]:
     return sorted(_REGISTRY)
 
 
-# Metadata columns each built-in metric needs beyond the core
-# (seizure_id/patient_id/recording_file/seizure_start_date_time). Custom metrics
-# are absent here, so they impose no extra column requirement.
+# events.tsv columns each built-in metric needs beyond the core
+# (seizure_onset_s/seizure_id). Custom metrics are absent here, so they impose no
+# extra column requirement.
 _METRIC_REQUIRED_COLUMNS: dict[str, tuple[str, ...]] = {
     "thalamic_order_pairwise_agreement": ("thalamic_order",),
     "thalamic_onset_jaccard": ("thalamic_order",),
@@ -230,6 +263,52 @@ def _anatomy_to_onset(
     contacts = channel_map.get(anatomy, [anatomy])
     times = [d.onset_time for d in result.detections if d.channel in contacts]
     return min(times) if times else None
+
+
+def region_order(
+    result: DetectionResult,
+    channel_map: dict[str, list[str]],
+    seizure_onset_sec: float | None,
+    *,
+    tie_tol_s: float = 0.25,
+) -> tuple[str, float | None]:
+    """Order regions by their earliest detected onset across bipolar channels.
+
+    Each region's onset is the minimum ``onset_time`` over its mapped bipolar
+    channels (see :func:`_anatomy_to_onset`); regions with no detected channel
+    are dropped. Regions are then sorted earliest-first and rendered in the same
+    format as the ``thalamic_order`` metadata column: ``;``-separated ranks,
+    earliest first, with regions whose onsets fall within ``tie_tol_s`` seconds
+    grouped into one ``/``-joined tied rank.
+
+    Returns ``(order_str, first_onset_timing_s)`` where ``first_onset_timing_s``
+    is the earliest region's onset latency from the seizure onset
+    (``min onset_time - seizure_onset_sec``), matching the latency convention of
+    ``thalamic_onset_timing_s``. Both are ``("", None)`` when no region is
+    detected. If ``seizure_onset_sec`` is ``None``, the timing is the raw onset.
+    """
+    with_times: list[tuple[str, float]] = []
+    for region in channel_map:
+        t = _anatomy_to_onset(result, region, channel_map)
+        if t is not None:
+            with_times.append((region, t))
+    if not with_times:
+        return "", None
+    with_times.sort(key=lambda kv: kv[1])
+
+    groups: list[list[str]] = []
+    prev_t: float | None = None
+    for region, t in with_times:
+        if prev_t is None or t - prev_t > tie_tol_s:
+            groups.append([region])
+        else:
+            groups[-1].append(region)
+        prev_t = t
+    order_str = ";".join("/".join(sorted(g)) for g in groups)
+
+    first_onset = with_times[0][1]
+    timing = first_onset - seizure_onset_sec if seizure_onset_sec is not None else first_onset
+    return order_str, timing
 
 
 def _predicted_rank_map(
@@ -348,7 +427,7 @@ def md_involvement_accuracy(
 ) -> float:
     """Did the algorithm correctly flag MD (either side) as involved?"""
     md_contacts = (
-        truth.channel_map.get("LMD", []) + truth.channel_map.get("RMD", [])
+        truth.channel_map.get(LMD, []) + truth.channel_map.get(RMD, [])
     )
     detected_md = any(d.channel in md_contacts for d in result.detections)
     return float(detected_md == truth.is_md_involved)
@@ -380,11 +459,11 @@ def md_order_agreement(
     Predicted-side 'tied' means |LMD onset - RMD onset| <= `tie_tol_s` seconds.
     """
     order = truth.thalamic_order
-    l_clin = next((i for i, g in enumerate(order) if "LMD" in g), None)
-    r_clin = next((i for i, g in enumerate(order) if "RMD" in g), None)
+    l_clin = next((i for i, g in enumerate(order) if LMD in g), None)
+    r_clin = next((i for i, g in enumerate(order) if RMD in g), None)
 
-    l_pred = _anatomy_to_onset(result, "LMD", truth.channel_map)
-    r_pred = _anatomy_to_onset(result, "RMD", truth.channel_map)
+    l_pred = _anatomy_to_onset(result, LMD, truth.channel_map)
+    r_pred = _anatomy_to_onset(result, RMD, truth.channel_map)
 
     def _state(lhs, rhs, tied):
         if lhs is None and rhs is None:
