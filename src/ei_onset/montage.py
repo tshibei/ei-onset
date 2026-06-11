@@ -53,59 +53,56 @@ def _parse_shaft(channel_name: str) -> tuple[str, int]:
 def build_montage(mapping: pd.DataFrame) -> pd.DataFrame:
     """Build an overlapping bipolar montage from a channel mapping.
 
+    Adjacent contacts on the same shaft are paired (1-2, 2-3, 3-4, ...),
+    **allowing cross-hemisphere pairs** (e.g. a depth electrode that crosses the
+    midline). Each bipolar channel records both endpoints' region/side
+    (``region_1``/``side_1`` for the anode, ``region_2``/``side_2`` for the
+    cathode); ``region``/``side`` are the anode's, for display.
+
     Args:
         mapping: DataFrame with columns ``patient_id``, ``channel_name``,
             ``region``, ``side``. ``channel_name`` holds single contacts.
 
     Returns:
-        DataFrame with one row per bipolar channel. Columns:
-        ``patient_id``, ``bipolar_channel_name``, ``region``, ``side`` plus
-        internal ``anode``/``cathode`` (normalized contact names) used to build
-        signals. Solo contacts are dropped.
+        DataFrame with one row per bipolar channel: ``patient_id``,
+        ``bipolar_channel_name``, ``region``, ``side``, ``region_1``/``side_1``,
+        ``region_2``/``side_2``, and internal ``anode``/``cathode`` (normalized
+        contact names). Solo contacts (no adjacent neighbour) are dropped.
     """
     df = mapping.copy()
     df["channel_name"] = df["channel_name"].map(normalize_channel_name)
-
-    # Clean side; grouping depends on it, so a blank side is an error.
-    missing = df["side"].isna()
+    # Pass side through (incl. "n/a"); a missing endpoint side just means that
+    # endpoint gets no region token later (see region_label), not a hard error.
     df["side"] = df["side"].astype(str).str.strip()
-    blank = missing | df["side"].str.lower().isin(["", "nan", "none", "<na>"])
-    if blank.any():
-        bad = df.loc[blank, ["patient_id", "region", "channel_name"]].to_string()
-        raise ValueError(f"{int(blank.sum())} channel(s) have a blank side:\n{bad}")
 
     shaft_num = df["channel_name"].map(_parse_shaft)
     df["shaft"] = shaft_num.map(lambda sn: sn[0])
     df["contact_num"] = shaft_num.map(lambda sn: sn[1])
 
     rows = []
-    for (pid, region, _shaft, side), grp in df.groupby(
-        ["patient_id", "region", "shaft", "side"], sort=False
-    ):
-        contacts = grp.sort_values("contact_num")["channel_name"].tolist()
-        # Overlapping adjacent pairs: (1-2), (2-3), (3-4), ... A solo contact
-        # yields no pairs and is therefore dropped.
-        for anode, cathode in zip(contacts[:-1], contacts[1:], strict=True):
+    for (pid, _shaft), grp in df.groupby(["patient_id", "shaft"], sort=False):
+        contacts = grp.sort_values("contact_num").to_dict("records")
+        # Overlapping adjacent pairs by contact number, across hemispheres. A
+        # solo contact yields no pairs and is dropped.
+        for a, c in zip(contacts[:-1], contacts[1:], strict=True):
             rows.append(
                 {
                     "patient_id": pid,
-                    "bipolar_channel_name": f"{anode}-{cathode}",
-                    "region": region,
-                    "side": side,
-                    "anode": anode,
-                    "cathode": cathode,
+                    "bipolar_channel_name": f"{a['channel_name']}-{c['channel_name']}",
+                    "region": a["region"],
+                    "side": a["side"],
+                    "region_1": a["region"], "side_1": a["side"],
+                    "region_2": c["region"], "side_2": c["side"],
+                    "anode": a["channel_name"],
+                    "cathode": c["channel_name"],
                 }
             )
 
     return pd.DataFrame(
         rows,
         columns=[
-            "patient_id",
-            "bipolar_channel_name",
-            "region",
-            "side",
-            "anode",
-            "cathode",
+            "patient_id", "bipolar_channel_name", "region", "side",
+            "region_1", "side_1", "region_2", "side_2", "anode", "cathode",
         ],
     )
 
@@ -238,11 +235,12 @@ def build_region_channel_map(
 ) -> dict[str, list[str]]:
     """Group bipolar channels by region token.
 
-    Maps each region token (e.g. ``L_thal_ant``) to the bipolar channel names of
-    that region+hemisphere via :func:`region_label`; channels with no label are
-    dropped. If ``keep_names`` is given, only those channels are kept (the
-    survivors of :func:`apply_montage` after dropping contacts absent from the
-    recording), so the map matches the channels actually detected on.
+    Each bipolar channel is attributed to a single region token — the **anode**
+    (first contact / ``region``+``side``): a cross-hemisphere pair like
+    ``MTH1-MTH2`` (anode on the right) maps to ``R_thal_mid`` only. Channels with
+    no label (unknown region / ``n/a`` side) are dropped. If ``keep_names`` is
+    given, only those channels are kept (the survivors of
+    :func:`apply_montage`), so the map matches the channels actually detected on.
     """
     survivors = set(keep_names) if keep_names is not None else None
     cmap: dict[str, list[str]] = {}

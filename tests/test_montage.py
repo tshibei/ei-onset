@@ -27,13 +27,13 @@ _BIDS_TSV = (
 
 
 def test_load_bids_electrodes_maps_schema_and_patient_id(tmp_path):
-    tsv = tmp_path / "sub-S21170JL_electrodes.tsv"
+    tsv = tmp_path / "sub-TST01_electrodes.tsv"
     tsv.write_text(_BIDS_TSV)
 
     df = load_bids_electrodes(tsv)
 
     assert list(df.columns) == ["patient_id", "channel_name", "region", "side"]
-    assert (df["patient_id"] == "S21170JL").all()  # derived from filename
+    assert (df["patient_id"] == "TST01").all()  # derived from filename
     assert df["channel_name"].tolist() == ["ATH1", "ATH2", "RJ1", "RJ2"]
     assert df["region"].tolist() == ["thal_ant", "thal_ant", "thal_mid", "thal_mid"]
     # "n/a" side passed through unchanged (no fallback).
@@ -72,7 +72,7 @@ def test_montage_recording_bad_schema_is_hard_error(tmp_path):
 
 
 def test_load_bids_electrodes_feeds_build_montage_with_na_side(tmp_path):
-    tsv = tmp_path / "sub-S21170JL_electrodes.tsv"
+    tsv = tmp_path / "sub-TST01_electrodes.tsv"
     tsv.write_text(_BIDS_TSV)
 
     montage = build_montage(load_bids_electrodes(tsv))
@@ -105,35 +105,45 @@ def test_build_montage_overlapping_pairs_within_shaft_and_side():
     assert (montage["side"] == "left").all()
 
 
-def test_build_montage_never_pairs_across_hemispheres():
-    # One shaft (MTH) spanning both hemispheres -> pairs only form within side.
+def test_build_montage_pairs_across_hemispheres():
+    # One shaft (MTH) crossing the midline -> adjacent pairs form across sides.
     mapping = pd.DataFrame(
         {
             "patient_id": ["P1"] * 4,
             "channel_name": ["MTH1", "MTH2", "MTH3", "MTH4"],
             "region": ["thal_mid"] * 4,
-            "side": ["left", "left", "right", "right"],
+            "side": ["L", "L", "R", "R"],
         }
     )
     montage = build_montage(mapping)
 
-    # Left: MTH1-MTH2; Right: MTH3-MTH4. No MTH2-MTH3 cross-hemisphere pair.
-    pairs = set(montage["bipolar_channel_name"])
-    assert pairs == {"MTH1-MTH2", "MTH3-MTH4"}
-    assert "MTH2-MTH3" not in pairs
+    assert montage["bipolar_channel_name"].tolist() == [
+        "MTH1-MTH2", "MTH2-MTH3", "MTH3-MTH4",
+    ]
+    # MTH2-MTH3 is the cross-hemisphere pair (anode L, cathode R).
+    cross = montage[montage["bipolar_channel_name"] == "MTH2-MTH3"].iloc[0]
+    assert (cross["side_1"], cross["side_2"]) == ("L", "R")
+    # Attribution is by the anode (first contact): MTH1-MTH2 -> L (MTH1 left),
+    # MTH3-MTH4 -> R (MTH3 right); MTH2-MTH3 -> L (anode MTH2 left).
+    cmap = build_region_channel_map(montage)
+    assert cmap["L_thal_mid"] == ["MTH1-MTH2", "MTH2-MTH3"]
+    assert cmap["R_thal_mid"] == ["MTH3-MTH4"]
 
 
-def test_build_montage_blank_side_raises():
+def test_build_montage_blank_side_tolerated():
+    # A blank/missing side is tolerated: that endpoint yields no region token,
+    # so the channel is attributed only via its labeled end.
     mapping = pd.DataFrame(
         {
             "patient_id": ["P1", "P1"],
             "channel_name": ["ATH1", "ATH2"],
             "region": ["thal_ant", "thal_ant"],
-            "side": ["left", None],
+            "side": ["L", None],
         }
     )
-    with pytest.raises(ValueError, match="blank side"):
-        build_montage(mapping)
+    montage = build_montage(mapping)  # no raise
+    assert montage["bipolar_channel_name"].tolist() == ["ATH1-ATH2"]
+    assert build_region_channel_map(montage) == {"L_thal_ant": ["ATH1-ATH2"]}
 
 
 def _raw_from(ch_names, data):

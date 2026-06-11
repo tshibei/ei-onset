@@ -31,13 +31,12 @@ THALAMIC_ONSET_TIMING_S = 1.0  # first thalamic onset (5 s) - seizure onset (4 s
 # thresholds (like the package defaults) work.
 BASELINE_CUTOFF_HZ = 6.0
 
-# Depth contacts mirroring a real thalamic layout: anterior (ATH), medial/MD
-# (MTH), posterior/pulvinar (PTH). Bipolar montage will yield ATH1-ATH2,
-# MTH2-MTH3, MTH3-MTH4, PTH1-PTH2 (MTH1 is solo on the R side -> dropped).
+# Depth contacts mirroring a real thalamic layout (all left hemisphere):
+# anterior (ATH), medial/MD (MTH), posterior/pulvinar (PTH). The overlapping
+# bipolar montage yields ATH1-ATH2, MTH2-MTH3, MTH3-MTH4, PTH1-PTH2.
 CONTACTS = [
     ("ATH1", "ATH", "L", "thal_ant"),
     ("ATH2", "ATH", "L", "thal_ant"),
-    ("MTH1", "MTH", "R", "thal_mid"),
     ("MTH2", "MTH", "L", "thal_mid"),
     ("MTH3", "MTH", "L", "thal_mid"),
     ("MTH4", "MTH", "L", "thal_mid"),
