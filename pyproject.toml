@@ -44,10 +44,8 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 [tool.ruff.lint.per-file-ignores]
 # typer's standard idiom uses typer.Argument/Option in argument defaults.
 "src/ei_onset/cli.py" = ["B008"]
-# Notebook cells: bare-expression cells are the display mechanism, and imports
-# intentionally sit beside the prose cells that introduce them.
+# Notebook cells: bare-expression cells are the display mechanism.
 "examples/tutorial.ipynb" = ["B018"]
-"examples/custom_metric.ipynb" = ["B015", "B018", "E402"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

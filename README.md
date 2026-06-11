@@ -104,7 +104,7 @@ uv run ei-onset tune path/to/dataset \
 
 By default every subject in the dataset is tuned; restrict to specific ones with
 `--subject` (comma-separated or repeated, with or without the `sub-` prefix),
-e.g. `--subject sub-01,sub-02` or `--subject S21170JL`.
+e.g. `--subject sub-01,sub-02` or `--subject sub-01`.
 
 This writes into a `results/` folder in the dataset (override with
 `-o`/`--output-dir`): `tuning.csv` (full grid), `best_params.csv` (best params
@@ -119,11 +119,11 @@ walkthrough and [`examples/`](examples/) for runnable scripts.
 ## Method
 
 ### Montage
-Optional notch filter of specified Hz can be implemented (default=none). After filtering, bipolar montage within region, excluding resulting channels that cross both hemispheres, are generated. 
+An overlapping bipolar montage: adjacent contacts on each electrode shaft are paired (1-2, 2-3, 3-4, ...), including pairs that cross the midline; a solo contact with no neighbour is dropped. Each bipolar channel is labelled by its anode (first contact) region and hemisphere, e.g. `L_thal_ant`.
 
 ### Feature: energy ratio
 
-Sliding-window ratio of high-band (12.4–97 Hz) to low-band (3.5–12.4 Hz) power, computed from a single periodogram per 1 s window. The ratio rises sharply at seizure onset due to the well-documented shift toward high-frequency activity.
+Sliding-window ratio of high-band (12.4–97 Hz) to low-band (3.5–12.4 Hz) power, computed from a single periodogram per 0.5 s window (0.25 s step). The ratio rises sharply at seizure onset due to the well-documented shift toward high-frequency activity.
 
 ### Detector: Page-Hinkley CUSUM
 
@@ -204,8 +204,9 @@ uv run ei-onset tune path/to/dataset \
     --metrics-file my_metrics.py
 ```
 
-See [`examples/custom_metric.ipynb`](examples/custom_metric.ipynb) for a full
-walkthrough and [`examples/custom_metric_plugin.py`](examples/custom_metric_plugin.py)
+See the **"Writing a custom metric"** section of
+[`examples/tutorial.ipynb`](examples/tutorial.ipynb) for a full walkthrough, and
+[`examples/tutorial_data/custom_metric_plugin.py`](examples/tutorial_data/custom_metric_plugin.py)
 for a ready-to-use `--metrics-file`.
 
 ## Project structure
@@ -235,11 +236,10 @@ ei-onset/
 │       └── cli.py               # `ei-onset tune`
 ├── tests/
 └── examples/
-    ├── hyperparameter_tuning.py # tune via the Python API
-    ├── custom_metric.ipynb      # write a user-defined metric
-    ├── custom_metric_plugin.py  # importable metric for `tune --metrics-file`
-    ├── tutorial.ipynb           # end-to-end walkthrough
+    ├── tutorial.ipynb           # end-to-end walkthrough (incl. custom metrics)
     └── tutorial_data/           # synthetic BIDS fixture (recording, electrodes, events)
+        ├── make_synthetic.py    # regenerates the fixture
+        └── custom_metric_plugin.py  # importable metric for `tune --metrics-file`
 ```
 
 ## Testing

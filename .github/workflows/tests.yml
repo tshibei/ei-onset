@@ -38,7 +38,6 @@ jobs:
 
       - run: uv sync
 
-      # Execute the notebooks; fails if the API drifts. `jupyter execute` runs
-      # them in place without writing outputs back.
+      # Execute the notebook; fails if the API drifts. `jupyter execute` runs
+      # it in place without writing outputs back.
       - run: uv run jupyter execute examples/tutorial.ipynb
-      - run: uv run jupyter execute examples/custom_metric.ipynb

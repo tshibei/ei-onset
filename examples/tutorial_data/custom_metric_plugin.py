@@ -3,9 +3,9 @@
 A plugin file is just a Python module that registers one or more metrics with
 ``@register`` at import time. Point the CLI at it:
 
-    ei-onset tune path/to/dataset \\
+    ei-onset tune examples/tutorial_data \\
         --metric n_thalamic_detections \\
-        --metrics-file examples/custom_metric_plugin.py
+        --metrics-file examples/tutorial_data/custom_metric_plugin.py
 
 Each metric is validated (must be callable as ``metric(result, truth)`` and
 return a real number) the moment it registers.
