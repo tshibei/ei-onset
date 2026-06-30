@@ -3,10 +3,10 @@
 Turns a channel-mapping CSV into an overlapping bipolar montage and applies it
 to an MNE recording to produce a C x T signal array for detection.
 
-Pairs are formed within (patient, region, shaft, side), so a bipolar channel
-never spans two electrode shafts or two hemispheres. Contacts that cannot form
-a same-hemisphere pair (a solo contact, or the leftover at a shaft boundary) are
-dropped.
+Pairs are formed within (patient, shaft) from adjacent contacts (1-2, 2-3, ...),
+so a bipolar channel never spans two electrode shafts but may cross hemispheres
+(a depth electrode spanning the midline yields a cross-hemisphere pair). A solo
+contact with no adjacent neighbour on its shaft is dropped.
 """
 
 import re
