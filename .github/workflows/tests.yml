@@ -30,6 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          lfs: true   # the tutorial recording is stored via Git LFS
 
       - uses: astral-sh/setup-uv@v5
         with:

@@ -10,6 +10,8 @@
   Automated seizure onset detection and Epileptogenicity Index (EI) computation on intracranial EEG, combining Page-Hinkley CUSUM change-point detection (Page et al., 1954) used in Bartolomei et al.'s paper (Bartolomei et al., 2008) with multi-objective hyperparameter tuning against clinician annotations.
 </p>
 
+This code was used for a manuscript under preparation. The url will be shared after the manuscript is published. 
+
 ---
 
 ## Quick Example on Synthetic iEEG Data
