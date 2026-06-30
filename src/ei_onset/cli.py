@@ -13,7 +13,6 @@ import typer
 
 from . import bartolomei, evaluation, tuning, visualization
 from . import io as io_mod
-from . import report as report_mod
 
 app = typer.Typer(
     add_completion=False,
@@ -36,6 +35,25 @@ def _parse_grid(values: list[str]) -> dict[str, list]:
     return grid
 
 
+def _summary_figure(*, raw, result, onset_sec, title):
+    """Build the summary figure (traces + energy ratio + ER heatmap) for one
+    seizure.
+
+    The shared x-axis spans 40 s either side of the seizure onset, clamped to
+    the available recording (so less than 40 s of pre- or post-onset data just
+    shortens that side).
+    """
+    t_er = result.er_times
+    w0 = max(float(t_er.min()), onset_sec - 40.0)
+    w1 = min(float(t_er.max()), onset_sec + 40.0)
+    if w1 <= w0:  # degenerate (onset outside the ER span): fall back to all of it
+        w0, w1 = float(t_er.min()), float(t_er.max())
+    return visualization.plot_summary(
+        raw, result, window=(w0, w1),
+        seizure_onset_sec=onset_sec, title=title,
+    )
+
+
 @app.command()
 def tune(
     dataset: Path = typer.Argument(
@@ -43,15 +61,29 @@ def tune(
         help="BIDS dataset directory (sub-*/ieeg/*_events.tsv).",
     ),
     grid: list[str] = typer.Option(
-        ...,
+        [
+            "threshold=0.03,0.1,0.3,1.0,3.0,10.0",
+            "bias=0.003,0.01,0.03,0.1,0.3,1.0",
+        ],
         help="Detector parameter to sweep, as KEY=v1,v2,...; pass once per "
              "parameter. Keys are 'threshold' (the Page-Hinkley alarm threshold) "
              "and 'bias' (the CUSUM drift); detection runs at every combination "
-             "of the listed values. "
+             "of the listed values. Default: threshold and bias swept over "
+             "0.03,0.1,0.3,1.0,3.0,10.0 and 0.003,0.01,0.03,0.1,0.3,1.0. "
              "Example: --grid threshold=0.03,0.1,0.3,1.0 --grid bias=0.01",
     ),
     metric: list[str] = typer.Option(
-        ..., help="Clinician metric to optimize; pass once per metric."
+        [
+            "thalamic_order_pairwise_agreement",
+            "thalamic_onset_jaccard",
+            "thalamic_onset_timing_within5s",
+            "md_involvement_accuracy",
+            "md_order_agreement",
+        ],
+        help="Clinician metric to optimize; pass once per metric. Default: the "
+             "five thalamic rank metrics (order agreement, onset Jaccard, onset "
+             "timing, MD involvement, MD order). Passing --metric REPLACES this "
+             "default set, it does not add to it; list every metric you want.",
     ),
     metrics_file: Path | None = typer.Option(None),
     subject: list[str] | None = typer.Option(
@@ -65,14 +97,17 @@ def tune(
         help="Directory for outputs (default: <dataset>/results).",
     ),
     plot: bool = typer.Option(
-        False, "--plot", help="Write onsets_<patient>_<seizure>.png per seizure."
-    ),
-    report: bool = typer.Option(
-        False, "--report", help="Write report_<patient>_<seizure>.html per seizure."
+        False, "--plot",
+        help="Write the per-seizure summary figure "
+             "summary_<patient>_<seizure>.png into <output>/figures/: 3 stacked "
+             "panels (raw traces, per-channel energy ratio, per-channel ER "
+             "heatmap) over all channels, spanning 40 s either side of the "
+             "seizure onset (clamped to the recording).",
     ),
     grid_diagnostic: bool = typer.Option(
         False, "--grid-diagnostic",
-        help="Write cusum_<patient>_<seizure>.png CUSUM diagnostic per seizure.",
+        help="Write grid_diagnostic_<patient>_<seizure>.png CUSUM diagnostic "
+             "per seizure (into <output>/figures/).",
     ),
 ) -> None:
     """Tune detector parameters per seizure against a BIDS dataset.
@@ -84,7 +119,8 @@ def tune(
     Writes into the output directory (``--output-dir``, default
     ``<dataset>/results``): the full-grid ``tuning.csv``, ``best_params.csv``,
     ``onsets.csv`` (per-channel detection + EI at the best params), and
-    ``order.csv`` (per-seizure region order by earliest onset).
+    ``order.csv`` (per-seizure region order by earliest onset). ``--plot``
+    additionally writes the per-seizure summary figure into ``<output>/figures/``.
     """
     if metrics_file is not None:
         evaluation.load_plugin(metrics_file)
@@ -98,9 +134,16 @@ def tune(
     ) if subject else None
     out_dir = output_dir if output_dir is not None else dataset / "results"
     out_dir.mkdir(parents=True, exist_ok=True)
+    fig_dir = out_dir / "figures"
+    if plot or grid_diagnostic:
+        fig_dir.mkdir(parents=True, exist_ok=True)
     # The region order/timing mirror the thalamic_* event columns when the
     # run is thalamus-focused (the default region prefix).
     is_thalamic = bool(region_prefix) and region_prefix.lower().startswith("thal")
+
+    # Echo the resolved objective so a partial --metric override (which replaces
+    # the default set, not adds to it) is never silent.
+    typer.echo(f"Tuning on {len(metric)} metric(s): {', '.join(metric)}")
 
     def _seizures():
         # Convert structural input errors (bad events/electrodes schema) into a
@@ -115,6 +158,7 @@ def tune(
             raise typer.Exit(1) from exc
 
     grid_rows, best_rows, detection_rows, order_rows = [], [], [], []
+    figure_counts: dict[str, int] = {}  # filename prefix -> figures written
     for raw, truth in _seizures():
         onset_sec = truth.seizure_onset_sec
         ranked = tuning.rank_aggregate(
@@ -141,7 +185,7 @@ def tune(
 
         # Re-detect at the best params and build the detection + EI table.
         result = bartolomei.detect_onsets(
-            raw, start_sec=onset_sec, **{k: best[k] for k in param_cols}
+            raw, start_sec=onset_sec, **{k: best[k] for k in param_cols},
         )
         det = bartolomei.ei_dataframe(result, onset_sec)
         det.insert(0, "recording_file", truth.recording_file)
@@ -168,13 +212,14 @@ def tune(
         tag = f"{truth.patient_id}_{truth.seizure_id}"
         title = f"{truth.patient_id} seizure {truth.seizure_id}"
         if plot:
-            fig = visualization.plot_traces_with_detections(raw, result, title=title)
-            fig.savefig(out_dir / f"onsets_{tag}.png", dpi=150, bbox_inches="tight")
-            plt.close(fig)
-        if report:
-            report_mod.build(
-                raw, result, out_dir / f"report_{tag}.html", title=title
+            fig = _summary_figure(
+                raw=raw, result=result, onset_sec=onset_sec, title=title,
             )
+            fig.savefig(
+                fig_dir / f"summary_{tag}.png", dpi=150, bbox_inches="tight",
+            )
+            plt.close(fig)
+            figure_counts["summary"] = figure_counts.get("summary", 0) + 1
         if grid_diagnostic:
             fig = visualization.plot_cusum_diagnostic(
                 result,
@@ -184,8 +229,13 @@ def tune(
                 patient_id=truth.patient_id,
                 seizure_id=truth.seizure_id,
             )
-            fig.savefig(out_dir / f"cusum_{tag}.png", dpi=130, bbox_inches="tight")
+            fig.savefig(
+                fig_dir / f"grid_diagnostic_{tag}.png", dpi=130, bbox_inches="tight",
+            )
             plt.close(fig)
+            figure_counts["grid_diagnostic"] = (
+                figure_counts.get("grid_diagnostic", 0) + 1
+            )
 
     if not grid_rows:
         typer.echo(
@@ -211,6 +261,11 @@ def tune(
         )
     else:
         typer.echo("No best params (every seizure had all-NaN metrics).", err=True)
+
+    if figure_counts:
+        total = sum(figure_counts.values())
+        breakdown = ", ".join(f"{n}x {k}" for k, n in figure_counts.items())
+        typer.echo(f"Wrote {total} figures to {fig_dir} ({breakdown})")
 
 
 if __name__ == "__main__":

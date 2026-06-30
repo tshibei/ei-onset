@@ -21,6 +21,7 @@ def grid_search(
     *,
     progress: bool = True,
     start_sec: float | None = None,
+    notch_freq: float | None = 60.0,
 ) -> pd.DataFrame:
     """Run detection across a parameter grid; one row per parameter combo.
 
@@ -47,7 +48,9 @@ def grid_search(
         try:
             er_key = tuple(params.get(k) for k in _ER_PARAMS)
             if er_key not in er_cache:
-                er_cache[er_key] = compute_energy_ratio(raw, **er_kwargs)
+                er_cache[er_key] = compute_energy_ratio(
+                    raw, start_sec=start_sec, notch_freq=notch_freq, **er_kwargs
+                )
             result = detect_from_energy_ratio(
                 er_cache[er_key], start_sec=start_sec, **cusum_kwargs
             )

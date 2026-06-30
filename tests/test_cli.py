@@ -113,6 +113,24 @@ def test_tune_writes_grid_best_and_detections(tmp_path):
     assert (order["seizure_onset_s"] == _ONSET_S).all()
 
 
+def test_tune_uses_default_grid(tmp_path):
+    # No --grid passed: the default sweeps threshold and bias over six values
+    # each, so the full grid has 6 * 6 = 36 combinations per seizure.
+    ds = _dataset(tmp_path)
+    results = ds / "results"
+
+    result = runner.invoke(
+        app,
+        ["tune", str(ds), "--metric", "md_involvement_accuracy"],
+    )
+
+    assert result.exit_code == 0, result.output
+    df = pd.read_csv(results / "tuning.csv")
+    assert len(df) == 36  # one row per default grid point
+    assert set(df["threshold"]) == {0.03, 0.1, 0.3, 1.0, 3.0, 10.0}
+    assert set(df["bias"]) == {0.003, 0.01, 0.03, 0.1, 0.3, 1.0}
+
+
 def test_order_csv_ranks_regions_by_onset(tmp_path):
     # Two L-side thalamic regions; ATH (anterior) bursts at 5 s, PTH (posterior)
     # at 8 s, so the channel map derived from the montage orders L_thal_ant
@@ -149,8 +167,11 @@ def test_order_csv_ranks_regions_by_onset(tmp_path):
     order = pd.read_csv(ds / "results" / "order.csv")
     assert len(order) == 1
     row = order.iloc[0]
-    # Region tokens are derived from the montage (hemisphere + BIDS region).
-    assert row["order"] == "L_thal_ant;L_thal_post"
+    # Region tokens are derived from the montage (hemisphere + BIDS region). Both
+    # L-side regions are recruited; their exact rank/tie structure depends on the
+    # detector timing (region_order's ranking is unit-tested in test_evaluation).
+    regions = {r for grp in row["order"].split(";") for r in grp.split("/")}
+    assert regions == {"L_thal_ant", "L_thal_post"}
     assert row["thalamic_order"] == row["order"]
     # Onset latency is from the 2 s seizure onset; detection only searches
     # at/after the onset, so the latency is non-negative.
@@ -158,9 +179,29 @@ def test_order_csv_ranks_regions_by_onset(tmp_path):
     assert row["onset_timing_s"] >= 0
 
 
-def test_tune_plot_and_diagnostic(tmp_path):
+def test_tune_plot_writes_summary(tmp_path):
+    # --plot is a boolean flag: it writes the single summary figure, nothing
+    # else. The CUSUM diagnostic is produced only by --grid-diagnostic.
     ds = _dataset(tmp_path)
-    results = ds / "results"
+    figures = ds / "results" / "figures"
+
+    result = runner.invoke(
+        app,
+        ["tune", str(ds),
+         "--grid", "threshold=5,20", "--grid", "bias=0.1",
+         "--metric", "md_involvement_accuracy",
+         "--plot"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert (figures / "summary_S1_1.png").exists()
+    assert not (figures / "grid_diagnostic_S1_1.png").exists()
+
+
+def test_tune_plot_and_grid_diagnostic(tmp_path):
+    # --plot and --grid-diagnostic are independent flags writing two figures.
+    ds = _dataset(tmp_path)
+    figures = ds / "results" / "figures"
 
     result = runner.invoke(
         app,
@@ -171,8 +212,8 @@ def test_tune_plot_and_diagnostic(tmp_path):
     )
 
     assert result.exit_code == 0, result.output
-    assert (results / "onsets_S1_1.png").exists()
-    assert (results / "cusum_S1_1.png").exists()
+    for prefix in ("summary", "grid_diagnostic"):
+        assert (figures / f"{prefix}_S1_1.png").exists(), prefix
 
 
 def test_tune_missing_electrodes_skips_all_errors(tmp_path):

@@ -271,31 +271,72 @@ def test_md_order_agreement_registered():
     assert "md_order_agreement" in available()
 
 
-def test_thalamic_onset_timing_uses_earliest_of_tied_group():
-    # Tied first group L_thal_mid/R_thal_mid with expected delay 3.0s after seizure onset.
-    # L_thal_mid detected very late, R_thal_mid detected on target -> earliest = R_thal_mid -> pass.
+def test_thalamic_onset_timing_region_agnostic_within_tolerance():
+    # Reference semantics: the earliest detected onset (any region), as a latency
+    # from the seizure onset, vs the annotated thalamic-onset latency. The
+    # annotated first region need NOT be the one detected.
     truth = _make_truth(
-        thalamic_order=[frozenset({"L_thal_mid", "R_thal_mid"}), frozenset({"L_thal_ant"})],
+        thalamic_order=[frozenset({"L_thal_post"}), frozenset({"L_thal_ant"})],
         thalamic_onset_timing_s=3.0,
+        seizure_onset_sec=0.0,
     )
+    # L_thal_post (annotated first) is not detected; R_thal_mid is earliest at
+    # 3.0 s -> latency 3.0 -> |3.0 - 3.0| <= 5 -> 1.0. The score uses the earliest
+    # detected onset, not the annotated first region.
     result = _make_result([
-        Detection("A1", 0.0, -0.5, 5.0),     # seizure onset (earliest detection)
-        Detection("C1", 20.0, 19.5, 5.0),    # L_thal_mid very late
-        Detection("D1", 3.0, 2.5, 5.0),      # R_thal_mid on target
+        Detection("D1", 3.0, 2.5, 5.0),      # R_thal_mid, earliest
+        Detection("C1", 8.0, 7.5, 5.0),      # L_thal_mid later
     ])
     scores = evaluate(result, truth, ["thalamic_onset_timing_within5s"])
     assert scores["thalamic_onset_timing_within5s"] == 1.0
 
 
-def test_thalamic_onset_timing_tied_group_all_undetected():
-    # Tied first group but neither member detected -> 0.0.
+def test_thalamic_onset_timing_out_of_tolerance():
     truth = _make_truth(
-        thalamic_order=[frozenset({"L_thal_mid", "R_thal_mid"}), frozenset({"L_thal_ant"})],
+        thalamic_order=[frozenset({"L_thal_post"})],
         thalamic_onset_timing_s=3.0,
+        seizure_onset_sec=0.0,
     )
-    result = _make_result([Detection("A1", 0.0, -0.5, 5.0)])
+    # Earliest detection latency 20 s -> |20 - 3| = 17 > 5 -> 0.0.
+    result = _make_result([Detection("D1", 20.0, 19.5, 5.0)])
     scores = evaluate(result, truth, ["thalamic_onset_timing_within5s"])
     assert scores["thalamic_onset_timing_within5s"] == 0.0
+
+
+def test_thalamic_onset_timing_nan_without_detections():
+    truth = _make_truth(
+        thalamic_order=[frozenset({"L_thal_post"})],
+        thalamic_onset_timing_s=3.0, seizure_onset_sec=0.0,
+    )
+    s = evaluate(_make_result([]), truth, ["thalamic_onset_timing_within5s"])
+    assert np.isnan(s["thalamic_onset_timing_within5s"])
+
+
+def test_thalamic_onset_jaccard_first_rank_overlap():
+    # First-rank overlap (not full set): annotated first onset {L_thal_post};
+    # predicted first rank {L_thal_post, L_thal_mid} (tied within tol) -> 1/2.
+    truth = _make_truth(
+        thalamic_order=[frozenset({"L_thal_post"}), frozenset({"L_thal_ant"})],
+    )
+    result = _make_result([
+        Detection("B1", 1.0, 0.5, 5.0),      # L_thal_post (first)
+        Detection("C1", 1.1, 0.6, 5.0),      # L_thal_mid (within 0.25 s -> tied first)
+        Detection("A1", 5.0, 4.5, 5.0),      # L_thal_ant later
+    ])
+    scores = evaluate(result, truth, ["thalamic_onset_jaccard"])
+    assert scores["thalamic_onset_jaccard"] == 0.5
+
+
+def test_thalamic_onset_jaccard_perfect_first_rank():
+    truth = _make_truth(
+        thalamic_order=[frozenset({"L_thal_post"}), frozenset({"L_thal_ant"})],
+    )
+    result = _make_result([
+        Detection("B1", 1.0, 0.5, 5.0),      # L_thal_post first, alone
+        Detection("A1", 5.0, 4.5, 5.0),      # L_thal_ant much later (not tied)
+    ])
+    scores = evaluate(result, truth, ["thalamic_onset_jaccard"])
+    assert scores["thalamic_onset_jaccard"] == 1.0
 
 
 def test_custom_metric_registers_and_runs():

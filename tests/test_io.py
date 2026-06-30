@@ -83,7 +83,7 @@ def test_ground_truth_from_events_row():
         "seizure_id": 2,
         "thalamic_order": "L_thal_post;L_thal_mid",
         "thalamic_onset_timing_s": 5.0,
-        "det_thalamic_order": "L_thal_mid",  # extra column, ignored by GroundTruth
+        "notes": "anything",  # extra column, ignored by GroundTruth
     })
     truth = GroundTruth.from_events_row(
         row, patient_id="S1", recording_file="/ext/sz2.edf",

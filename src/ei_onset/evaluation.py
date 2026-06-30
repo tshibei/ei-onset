@@ -265,6 +265,34 @@ def _anatomy_to_onset(
     return min(times) if times else None
 
 
+def _rank_groups(
+    with_times: list[tuple[str, float]],
+    seizure_onset_sec: float | None,
+    tie_tol_s: float,
+) -> list[list[str]]:
+    """Cluster detections (given sorted by onset time) into tied ranks.
+
+    Each detection's latency is taken in minutes from the seizure onset (the
+    division is applied per item, before differencing), and a new rank opens when
+    a detection exceeds the *first* member of the current group by more than
+    ``tie_tol_s``. On the 0.25 s detection grid — where the step equals the tie
+    tolerance — this means detections one or more windows apart fall into
+    separate ranks.
+    """
+    ref = seizure_onset_sec if seizure_onset_sec is not None else 0.0
+    tol_min = tie_tol_s / 60.0
+    groups: list[list[str]] = []
+    group_start_min: float | None = None
+    for item, t in with_times:
+        lat_min = (t - ref) / 60.0
+        if group_start_min is None or lat_min - group_start_min > tol_min:
+            groups.append([item])
+            group_start_min = lat_min
+        else:
+            groups[-1].append(item)
+    return groups
+
+
 def region_order(
     result: DetectionResult,
     channel_map: dict[str, list[str]],
@@ -296,14 +324,7 @@ def region_order(
         return "", None
     with_times.sort(key=lambda kv: kv[1])
 
-    groups: list[list[str]] = []
-    prev_t: float | None = None
-    for region, t in with_times:
-        if prev_t is None or t - prev_t > tie_tol_s:
-            groups.append([region])
-        else:
-            groups[-1].append(region)
-        prev_t = t
+    groups = _rank_groups(with_times, seizure_onset_sec, tie_tol_s)
     order_str = ";".join("/".join(sorted(g)) for g in groups)
 
     first_onset = with_times[0][1]
@@ -316,8 +337,12 @@ def _predicted_rank_map(
     result: DetectionResult,
     channel_map: dict[str, list[str]],
     tie_tol_s: float,
+    seizure_onset_sec: float | None = None,
 ) -> dict[str, int]:
-    """Map detected anatomies to a rank group, clustering onsets within tie_tol_s."""
+    """Map detected anatomies to a rank group, clustering onsets within tie_tol_s.
+
+    Uses the same tie clustering as :func:`region_order` (see :func:`_rank_groups`).
+    """
     with_times: list[tuple[str, float]] = []
     for a in anatomies:
         t = _anatomy_to_onset(result, a, channel_map)
@@ -325,15 +350,8 @@ def _predicted_rank_map(
             with_times.append((a, t))
     with_times.sort(key=lambda kv: kv[1])
 
-    ranks: dict[str, int] = {}
-    group_idx = 0
-    prev_t: float | None = None
-    for a, t in with_times:
-        if prev_t is not None and t - prev_t > tie_tol_s:
-            group_idx += 1
-        ranks[a] = group_idx
-        prev_t = t
-    return ranks
+    groups = _rank_groups(with_times, seizure_onset_sec, tie_tol_s)
+    return {a: i for i, g in enumerate(groups) for a in g}
 
 
 @register("thalamic_order_pairwise_agreement")
@@ -350,7 +368,8 @@ def thalamic_order_pairwise_agreement(
         a: i for i, group in enumerate(truth.thalamic_order) for a in group
     }
     p_rank = _predicted_rank_map(
-        list(c_rank), result, truth.channel_map, tie_tol_s
+        list(c_rank), result, truth.channel_map, tie_tol_s,
+        seizure_onset_sec=truth.seizure_onset_sec,
     )
 
     common = sorted(set(c_rank) & set(p_rank))
@@ -374,51 +393,51 @@ def thalamic_order_pairwise_agreement(
 
 @register("thalamic_onset_jaccard")
 def thalamic_onset_jaccard(
-    result: DetectionResult, truth: GroundTruth
+    result: DetectionResult, truth: GroundTruth, *, tie_tol_s: float = 0.25
 ) -> float:
-    """Set overlap between thalamic structures truly involved and detected."""
-    truth_set: set[str] = set().union(*truth.thalamic_order)
-    universe = set(truth.channel_map) if truth.channel_map else truth_set
-    detected_set = {
-        a for a in universe
-        if _anatomy_to_onset(result, a, truth.channel_map) is not None
-    }
-    union = detected_set | truth_set
+    """Set overlap between the annotated and predicted first-onset groups.
+
+    Compares the annotated first-onset thalamic group (the first rank of
+    ``thalamic_order``) with the predicted first-onset group (the earliest
+    detected regions, clustered within ``tie_tol_s``). This is the first-rank
+    overlap, not the full involved set.
+    """
+    clin_onset = truth.thalamic_onset
+    if clin_onset is None:
+        return float("nan")
+    ranks = _predicted_rank_map(
+        list(truth.channel_map), result, truth.channel_map, tie_tol_s,
+        seizure_onset_sec=truth.seizure_onset_sec,
+    )
+    pred_first = {a for a, r in ranks.items() if r == 0}
+    clin = set(clin_onset)
+    union = clin | pred_first
     if not union:
-        return 1.0  # both empty: no involvement, nothing detected
-    return len(detected_set & truth_set) / len(union)
+        return 1.0  # both empty: no first-onset involvement, nothing detected
+    return len(clin & pred_first) / len(union)
 
 
 @register("thalamic_onset_timing_within5s")
 def thalamic_onset_timing_within5s(
     result: DetectionResult, truth: GroundTruth, *, tolerance: float = 5.0
 ) -> float:
-    """First thalamic onset within `tolerance` seconds of ground truth.
+    """Earliest detected thalamic onset within `tolerance` s of the annotation.
 
-    If `truth.thalamic_onset` is a tied group (frozenset), the predicted thalamic
-    onset is the earliest detected onset across any anatomy in the group.
+    Compares the earliest detected onset latency (the first recruited channel,
+    relative to the seizure onset) to the annotated thalamic-onset latency
+    ``thalamic_onset_timing_s``. This is region-agnostic — it does not require the
+    annotated first region to be the one detected (``|earliest detected latency -
+    annotated onset latency| <= tolerance``).
     """
-    if truth.thalamic_onset is None or truth.thalamic_onset_timing_s is None:
+    if truth.thalamic_onset_timing_s is None or truth.seizure_onset_sec is None:
         return float("nan")
     if not result.detections:
         return float("nan")
 
-    seizure_onset = min(d.onset_time for d in result.detections)
-    onset_targets = (
-        [truth.thalamic_onset]
-        if isinstance(truth.thalamic_onset, str)
-        else list(truth.thalamic_onset)
+    earliest_latency = (
+        min(d.onset_time for d in result.detections) - truth.seizure_onset_sec
     )
-    candidates = [
-        _anatomy_to_onset(result, a, truth.channel_map) for a in onset_targets
-    ]
-    candidates = [t for t in candidates if t is not None]
-    if not candidates:
-        return 0.0
-    detected_thalamic = min(candidates)
-
-    relative = detected_thalamic - seizure_onset
-    return float(abs(relative - truth.thalamic_onset_timing_s) <= tolerance)
+    return float(abs(earliest_latency - truth.thalamic_onset_timing_s) <= tolerance)
 
 
 @register("md_involvement_accuracy")
