@@ -1,2 +1,2 @@
 seizure_onset_s	seizure_id	thalamic_order	thalamic_onset_timing_s	det_thalamic_order
-300.0	1	L_thal_ant/L_thal_mid/L_thal_post	19.0	L_thal_ant/L_thal_mid/L_thal_post/R_thal_post;R_thal_mid
+60.0	1	L_thal_ant/L_thal_mid/L_thal_post	19.0	L_thal_ant/L_thal_mid/L_thal_post/R_thal_post;R_thal_mid
