@@ -1,4 +1,4 @@
-<h1 align="center">Seizure Onset Detector with Epileptogenicity Index</h1>
+<h1 align="center">Order-Aware Seizure Onset Detection & Epileptogenicity Index Computation for Intracranial EEG</h1>
 
 <p align="center">
   <a href="https://github.com/tshibei/ei-onset/actions/workflows/tests.yml"><img src="https://github.com/tshibei/ei-onset/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
@@ -307,7 +307,7 @@ If you use this code, please cite:
 ```bibtex
 @software{tan_ei-onset_2026,
   author  = {Tan, Ashley Shibei},
-  title   = {ei-onset: seizure onset detection and Epileptogenicity Index on iEEG with rank-aggregated tuning},
+  title   = {ei-onset: multi-objective tuning for order-aware EI framework on iEEG},
   year    = {2026},
   version = {0.1.0},
   url     = {https://github.com/tshibei/ei-onset},
