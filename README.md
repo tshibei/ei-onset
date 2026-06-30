@@ -14,10 +14,11 @@
 
 ## Quick Example on Synthetic iEEG Data
 
-This project uses [`uv`](https://docs.astral.sh/uv/) for environment and dependency management. Install uv first ([instructions](https://docs.astral.sh/uv/getting-started/installation/)), then:
+This project uses [`uv`](https://docs.astral.sh/uv/) for environment and dependency management, and [Git LFS](https://git-lfs.com) to fetch the example recording. Install both first (uv: [instructions](https://docs.astral.sh/uv/getting-started/installation/); Git LFS: `brew install git-lfs`, `sudo apt install git-lfs`, or [git-lfs.com](https://git-lfs.com)), then:
 
 ```bash
-git clone https://github.com/tshibei/ei-onset.git
+git lfs install                                    # one-time Git LFS setup
+git clone https://github.com/tshibei/ei-onset.git  # pulls the LFS-stored example recording
 cd ei-onset
 uv sync # creates a .venv/ and installs all locked dependencies
 source .venv/bin/activate   # activate environment
@@ -63,10 +64,11 @@ This work implements the Bartolomei et al. (2008) epileptogenicity index pipelin
 ## Quickstart
 
 ### Installation
-This project uses [`uv`](https://docs.astral.sh/uv/) for environment and dependency management. Install uv first ([instructions](https://docs.astral.sh/uv/getting-started/installation/)), then:
+This project uses [`uv`](https://docs.astral.sh/uv/) for environment and dependency management, and [Git LFS](https://git-lfs.com) to fetch the example recording. Install both first (uv: [instructions](https://docs.astral.sh/uv/getting-started/installation/); Git LFS: `brew install git-lfs`, `sudo apt install git-lfs`, or [git-lfs.com](https://git-lfs.com)), then:
 
 ```bash
-git clone https://github.com/tshibei/ei-onset.git
+git lfs install                                    # one-time Git LFS setup
+git clone https://github.com/tshibei/ei-onset.git  # pulls the LFS-stored example recording
 cd ei-onset
 uv sync # creates a .venv/ and installs all locked dependencies
 source .venv/bin/activate   # activate environment
