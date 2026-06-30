@@ -272,8 +272,8 @@ ei-onset/
 ├── .github/
 │   └── workflows/
 │       └── tests.yml
-├── docs/
-│   └── methodology.md          # detailed method write-up
+├── assets/
+│   └── summary_TUT01_1.png      # figure embedded in this README
 ├── src/
 │   └── ei_onset/
 │       ├── __init__.py
