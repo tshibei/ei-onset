@@ -1,0 +1,16 @@
+{
+  "region": {
+    "Description": "Anatomical region containing the electrode contact."
+  },
+  "size": {
+    "Description": "Surface area of the electrode contact.",
+    "Units": "mm^2"
+  },
+  "hemisphere": {
+    "Description": "Hemisphere in which the contact is located.",
+    "Levels": {
+      "L": "Left",
+      "R": "Right"
+    }
+  }
+}
