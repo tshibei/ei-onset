@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY pyproject.toml ./
 COPY src ./src
 
-RUN pip install --no-cache-dir ".[report]"
+RUN pip install --no-cache-dir .
 
 ENTRYPOINT ["ei-onset"]
 CMD ["--help"]

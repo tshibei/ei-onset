@@ -12,6 +12,11 @@ from .evaluation import GroundTruth, evaluate
 # everything else (bias, threshold) only affects the cheap CUSUM.
 _ER_PARAMS = ("window_sec", "step_sec")
 
+# Tie-break priority among equal mean ranks: smallest bias (ν) first, then
+# smallest threshold (λ), matching the manuscript's selection rule. Any other
+# param columns follow in the order given.
+_TIE_BREAK_ORDER = ("bias", "threshold")
+
 
 def grid_search(
     raw,
@@ -80,7 +85,9 @@ def rank_aggregate(
     ``lower_is_better`` rank ascending (rank 1 = smallest value); all others rank
     descending (rank 1 = largest value). A NaN metric value yields a NaN rank and
     is skipped by the mean, so a combo is scored only on the metrics it has. Rows
-    are sorted best-first, ties broken deterministically by ``param_cols``.
+    are sorted best-first. Ties on ``mean_rank`` go to the smallest ``bias``,
+    then the smallest ``threshold``, then the remaining ``param_cols`` in order,
+    independent of the order ``param_cols`` is given in.
     """
     lower_is_better = lower_is_better or set()
     ranked = df.copy()
@@ -90,7 +97,10 @@ def rank_aggregate(
         )
     rank_cols = [f"rank_{m}" for m in metric_names]
     ranked["mean_rank"] = ranked[rank_cols].mean(axis=1)  # skipna=True by default
-    return ranked.sort_values(["mean_rank", *param_cols]).reset_index(drop=True)
+    tie_break = [c for c in _TIE_BREAK_ORDER if c in param_cols] + [
+        c for c in param_cols if c not in _TIE_BREAK_ORDER
+    ]
+    return ranked.sort_values(["mean_rank", *tie_break]).reset_index(drop=True)
 
 
 def best_params(

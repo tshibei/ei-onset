@@ -62,8 +62,8 @@ def tune(
     ),
     grid: list[str] = typer.Option(
         [
-            "threshold=0.03,0.1,0.3,1.0,3.0,10.0",
             "bias=0.003,0.01,0.03,0.1,0.3,1.0",
+            "threshold=0.03,0.1,0.3,1.0,3.0,10.0",
         ],
         help="Detector parameter to sweep, as KEY=v1,v2,...; pass once per "
              "parameter. Keys are 'threshold' (the Page-Hinkley alarm threshold) "

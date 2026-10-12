@@ -3,11 +3,7 @@
 A tiny, non-patient iEEG dataset in [BIDS](https://bids.neuroimaging.io/) layout
 used by `examples/tutorial.ipynb` and the CLI tutorial. A single synthetic
 seizure with thalamic-style depth contacts and staggered rapid-discharge bursts
-— no real patient data. Regenerate with:
-
-```bash
-uv run python examples/tutorial_data/make_synthetic.py
-```
+— no real patient data.
 
 ## Layout
 
@@ -15,7 +11,6 @@ uv run python examples/tutorial_data/make_synthetic.py
 tutorial_data/
 ├── dataset_description.json
 ├── README.md
-├── make_synthetic.py                          # regenerates the recording/electrodes/events
 ├── custom_metric_plugin.py                     # example metric for `tune --metrics-file`
 └── sub-TUT01/
     └── ieeg/

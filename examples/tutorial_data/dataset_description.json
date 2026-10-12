@@ -5,8 +5,8 @@
   "Authors": ["ei-onset"],
   "GeneratedBy": [
     {
-      "Name": "make_synthetic.py",
-      "Description": "Synthetic single-seizure iEEG fixture generator (examples/tutorial_data/make_synthetic.py)."
+      "Name": "ei-onset",
+      "Description": "Single-seizure iEEG tutorial fixture prepared for the ei-onset package."
     }
   ],
   "HowToAcknowledge": "Synthetic, non-patient data generated for the ei-onset tutorial; no acknowledgement required."

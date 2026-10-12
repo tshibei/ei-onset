@@ -79,3 +79,29 @@ def test_best_params_none_when_all_nan():
     })
     out = rank_aggregate(df, ["metric_a"], param_cols=["threshold"])
     assert best_params(out, ["threshold"], ["metric_a"]) is None
+
+
+def test_rank_aggregate_breaks_ties_by_bias_then_threshold():
+    # Two candidates tied on every metric: the smallest bias wins (the
+    # manuscript's rule), whatever order param_cols lists them in.
+    df = pd.DataFrame({
+        "bias": [1.0, 0.003],
+        "threshold": [0.03, 10.0],
+        "metric_a": [0.8, 0.8],
+        "metric_b": [1.0, 1.0],
+    })
+    for param_cols in (["threshold", "bias"], ["bias", "threshold"]):
+        out = rank_aggregate(df, ["metric_a", "metric_b"], param_cols=param_cols)
+        assert out["mean_rank"].iloc[0] == out["mean_rank"].iloc[1]
+        best = best_params(out, param_cols, ["metric_a", "metric_b"])
+        assert (best["bias"], best["threshold"]) == (0.003, 10.0)
+
+
+def test_rank_aggregate_breaks_bias_ties_by_threshold():
+    df = pd.DataFrame({
+        "bias": [0.01, 0.01],
+        "threshold": [3.0, 0.3],
+        "metric_a": [0.5, 0.5],
+    })
+    out = rank_aggregate(df, ["metric_a"], param_cols=["threshold", "bias"])
+    assert out["threshold"].tolist() == [0.3, 3.0]

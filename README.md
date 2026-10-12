@@ -191,7 +191,7 @@ The detector's swept parameters are the drift `bias` (ν) and `threshold` (λ). 
 4. **Onset timing** (`thalamic_onset_timing_within5s`) — is the predicted thalamic site onset within 5 seconds of the annotated onset?
 5. **MD thalamus recruitment order** (`md_order_agreement`) — pairwise order + involvement agreement for the two MD (medial-dorsal, `L_thal_mid`/`R_thal_mid`) sides (which side first, or simultaneous), with partial credit for near-misses
 
-Candidates are ranked within each metric per seizure (ties share the average rank), then ranks are averaged across metrics, skipping any metric that is NaN for a candidate. The configuration with the lowest mean rank wins per seizure. This linear mean-rank aggregation is equivalent to a Borda count when every metric scores every candidate without ties. Aggregation is per-seizure; there is no cross-seizure roll-up.
+Candidates are ranked within each metric per seizure (ties share the average rank), then ranks are averaged across metrics, skipping any metric that is NaN for a candidate. The configuration with the lowest mean rank wins per seizure. If several configurations tie on mean rank, the one with the smallest ν wins, then the smallest λ (regardless of the order the `--grid` options are given in). This linear mean-rank aggregation is equivalent to a Borda count when every metric scores every candidate without ties. Aggregation is per-seizure; there is no cross-seizure roll-up.
 
 **Parameter sweep**   
 The parameter sweep includes:  
@@ -290,7 +290,6 @@ ei-onset/
 └── examples/
     ├── tutorial.ipynb           # end-to-end walkthrough (incl. custom metrics)
     └── tutorial_data/           # synthetic BIDS fixture (recording, electrodes, events)
-        ├── make_synthetic.py    # regenerates the fixture
         └── custom_metric_plugin.py  # importable metric for `tune --metrics-file`
 ```
 
