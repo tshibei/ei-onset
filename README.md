@@ -91,8 +91,9 @@ dataset/
 `patient_id` comes from the `sub-<id>` folder and the recording from the matching
 `ieeg` `.edf`. The per-region channel map is derived from the montage — each
 bipolar channel's region token is its hemisphere plus the `electrodes.tsv`
-region, e.g. `L_thal_ant` (contacts with an unknown region or no hemisphere are
-dropped).
+region, e.g. `L_thal_ant`, taken from the channel's first contact in a
+thalamic region (see [Montage](#montage); channels with an unknown region or no
+hemisphere are dropped).
 
 **`events.tsv`** — one row per seizure:
 
@@ -155,7 +156,13 @@ walkthrough.
 ## Detection Methodology
 
 ### Montage
-An overlapping bipolar montage: adjacent contacts on each electrode shaft are paired (1-2, 2-3, 3-4, ...), including pairs that cross the midline; a solo contact with no neighbour is dropped. Each bipolar channel is labelled by its anode (first contact) region and hemisphere, e.g. `L_thal_ant`.
+An overlapping bipolar montage: adjacent contacts on each electrode shaft are paired (1-2, 2-3, 3-4, ...), including pairs that cross the midline; a solo contact with no neighbour is dropped, and contacts are never paired across a gap in numbering. Pairs are formed on every contact in `electrodes.tsv` before the region filter (`thal` by default), and a pair is kept when at least one of its contacts is in a matching region.
+
+Each bipolar channel is labelled by the **one-contact rule**: it takes the region and hemisphere of its first contact that is in a matching region, e.g. `L_thal_ant`. That is the anode (first contact) when it is labelled, otherwise the cathode. So `RAT1-RAT2` with RAT2 outside the thalamus is labelled from RAT1, and a pair whose contacts are in different regions or hemispheres takes the anode's label.
+
+### Ties in the recruitment order
+
+Region onsets are grouped into ranks from the earliest onset of each group. Two onsets share a rank only when they are **less than 250 ms apart**, so on the 0.25 s detection grid a tie means the same detector step. This strict rule (`tie_rule="strict"`, the default) is used by the order, onset and MD-order metrics and by `order.csv`; `tie_rule="legacy"` keeps the previous rule, where a gap of exactly 250 ms tied or not depending on floating-point rounding.
 
 ### Feature: energy ratio
 

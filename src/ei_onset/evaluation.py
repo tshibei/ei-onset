@@ -18,6 +18,13 @@ from .bartolomei import Detection, DetectionResult
 LMD = "L_thal_mid"
 RMD = "R_thal_mid"
 
+# How two onsets exactly ``tie_tol_s`` apart are ranked (see _rank_groups).
+# "strict" (default): onsets tie only when less than ``tie_tol_s`` apart, so on
+# the 0.25 s detection grid a tie means the same detector step.
+# "legacy": a new rank opens only when the gap exceeds ``tie_tol_s``; a gap of
+# exactly ``tie_tol_s`` then ties or not depending on floating-point rounding.
+TIE_RULES = ("strict", "legacy")
+
 
 def parse_order(x) -> list[frozenset[str]]:
     """Parse an order string into ranked groups: ';' ranks, '/' ties."""
@@ -269,23 +276,36 @@ def _rank_groups(
     with_times: list[tuple[str, float]],
     seizure_onset_sec: float | None,
     tie_tol_s: float,
+    tie_rule: str = "strict",
 ) -> list[list[str]]:
     """Cluster detections (given sorted by onset time) into tied ranks.
 
     Each detection's latency is taken in minutes from the seizure onset (the
     division is applied per item, before differencing), and a new rank opens when
-    a detection exceeds the *first* member of the current group by more than
-    ``tie_tol_s``. On the 0.25 s detection grid — where the step equals the tie
-    tolerance — this means detections one or more windows apart fall into
-    separate ranks.
+    a detection's gap from the *first* member of the current group reaches the
+    tolerance:
+
+    - ``tie_rule="strict"`` (default): a new rank opens when the gap is
+      ``>= tie_tol_s`` (with a 1e-9 relative epsilon), so detections tie only
+      when less than ``tie_tol_s`` apart. On the 0.25 s detection grid a tie
+      means the same detector step, deterministically.
+    - ``tie_rule="legacy"``: a new rank opens when the gap is ``> tie_tol_s``.
+      A gap of exactly ``tie_tol_s`` is meant to tie, but in minutes it ties or
+      not depending on floating-point rounding.
     """
+    if tie_rule not in TIE_RULES:
+        raise ValueError(f"tie_rule must be one of {TIE_RULES}, got {tie_rule!r}")
     ref = seizure_onset_sec if seizure_onset_sec is not None else 0.0
     tol_min = tie_tol_s / 60.0
+    strict = tie_rule == "strict"
     groups: list[list[str]] = []
     group_start_min: float | None = None
     for item, t in with_times:
         lat_min = (t - ref) / 60.0
-        if group_start_min is None or lat_min - group_start_min > tol_min:
+        if group_start_min is not None:
+            gap = lat_min - group_start_min
+            new_rank = gap >= tol_min * (1.0 - 1e-9) if strict else gap > tol_min
+        if group_start_min is None or new_rank:
             groups.append([item])
             group_start_min = lat_min
         else:
@@ -299,6 +319,7 @@ def region_order(
     seizure_onset_sec: float | None,
     *,
     tie_tol_s: float = 0.25,
+    tie_rule: str = "strict",
 ) -> tuple[str, float | None]:
     """Order regions by their earliest detected onset across bipolar channels.
 
@@ -306,7 +327,8 @@ def region_order(
     channels (see :func:`_anatomy_to_onset`); regions with no detected channel
     are dropped. Regions are then sorted earliest-first and rendered in the same
     format as the ``thalamic_order`` metadata column: ``;``-separated ranks,
-    earliest first, with regions whose onsets fall within ``tie_tol_s`` seconds
+    earliest first, with regions whose onsets are tied under ``tie_rule`` (by
+    default, less than ``tie_tol_s`` seconds apart; see :func:`_rank_groups`)
     grouped into one ``/``-joined tied rank.
 
     Returns ``(order_str, first_onset_timing_s)`` where ``first_onset_timing_s``
@@ -324,7 +346,7 @@ def region_order(
         return "", None
     with_times.sort(key=lambda kv: kv[1])
 
-    groups = _rank_groups(with_times, seizure_onset_sec, tie_tol_s)
+    groups = _rank_groups(with_times, seizure_onset_sec, tie_tol_s, tie_rule)
     order_str = ";".join("/".join(sorted(g)) for g in groups)
 
     first_onset = with_times[0][1]
@@ -338,8 +360,9 @@ def _predicted_rank_map(
     channel_map: dict[str, list[str]],
     tie_tol_s: float,
     seizure_onset_sec: float | None = None,
+    tie_rule: str = "strict",
 ) -> dict[str, int]:
-    """Map detected anatomies to a rank group, clustering onsets within tie_tol_s.
+    """Map detected anatomies to a rank group, clustering tied onsets.
 
     Uses the same tie clustering as :func:`region_order` (see :func:`_rank_groups`).
     """
@@ -350,26 +373,31 @@ def _predicted_rank_map(
             with_times.append((a, t))
     with_times.sort(key=lambda kv: kv[1])
 
-    groups = _rank_groups(with_times, seizure_onset_sec, tie_tol_s)
+    groups = _rank_groups(with_times, seizure_onset_sec, tie_tol_s, tie_rule)
     return {a: i for i, g in enumerate(groups) for a in g}
 
 
 @register("thalamic_order_pairwise_agreement")
 def thalamic_order_pairwise_agreement(
-    result: DetectionResult, truth: GroundTruth, *, tie_tol_s: float = 0.25
+    result: DetectionResult,
+    truth: GroundTruth,
+    *,
+    tie_tol_s: float = 0.25,
+    tie_rule: str = "strict",
 ) -> float:
     """Pairwise rank agreement on thalamic structures.
 
     Tie-aware: ties on either side participate, and a pair agrees only when both
     orders show the same relation (both ascending, both descending, or both tied).
-    Predicted-side ties cluster onsets within `tie_tol_s` seconds.
+    Predicted-side ties use the same clustering as :func:`region_order`
+    (``tie_tol_s``, ``tie_rule``).
     """
     c_rank: dict[str, int] = {
         a: i for i, group in enumerate(truth.thalamic_order) for a in group
     }
     p_rank = _predicted_rank_map(
         list(c_rank), result, truth.channel_map, tie_tol_s,
-        seizure_onset_sec=truth.seizure_onset_sec,
+        seizure_onset_sec=truth.seizure_onset_sec, tie_rule=tie_rule,
     )
 
     common = sorted(set(c_rank) & set(p_rank))
@@ -393,13 +421,17 @@ def thalamic_order_pairwise_agreement(
 
 @register("thalamic_onset_jaccard")
 def thalamic_onset_jaccard(
-    result: DetectionResult, truth: GroundTruth, *, tie_tol_s: float = 0.25
+    result: DetectionResult,
+    truth: GroundTruth,
+    *,
+    tie_tol_s: float = 0.25,
+    tie_rule: str = "strict",
 ) -> float:
     """Set overlap between the annotated and predicted first-onset groups.
 
     Compares the annotated first-onset thalamic group (the first rank of
     ``thalamic_order``) with the predicted first-onset group (the earliest
-    detected regions, clustered within ``tie_tol_s``). This is the first-rank
+    detected regions, clustered as in :func:`region_order`). This is the first-rank
     overlap, not the full involved set.
     """
     clin_onset = truth.thalamic_onset
@@ -407,7 +439,7 @@ def thalamic_onset_jaccard(
         return float("nan")
     ranks = _predicted_rank_map(
         list(truth.channel_map), result, truth.channel_map, tie_tol_s,
-        seizure_onset_sec=truth.seizure_onset_sec,
+        seizure_onset_sec=truth.seizure_onset_sec, tie_rule=tie_rule,
     )
     pred_first = {a for a, r in ranks.items() if r == 0}
     clin = set(clin_onset)
@@ -454,7 +486,11 @@ def md_involvement_accuracy(
 
 @register("md_order_agreement")
 def md_order_agreement(
-    result: DetectionResult, truth: GroundTruth, *, tie_tol_s: float = 0.25
+    result: DetectionResult,
+    truth: GroundTruth,
+    *,
+    tie_tol_s: float = 0.25,
+    tie_rule: str = "strict",
 ) -> float:
     """Pairwise order + involvement agreement for the (LMD, RMD) pair.
 
@@ -475,14 +511,21 @@ def md_order_agreement(
               (c) opposite direction within bilateral sequential.
         0.0 — otherwise (including 'neither' vs anything involved, L_only vs R_only).
 
-    Predicted-side 'tied' means |LMD onset - RMD onset| <= `tie_tol_s` seconds.
+    Predicted-side 'tied' means LMD and RMD fall in the same rank group of the
+    predicted thalamic order (clustered as in :func:`region_order`, over the
+    regions in ``truth.channel_map``). Under the default ``tie_rule="strict"``
+    on the 0.25 s detection grid, that is the same detector step.
     """
     order = truth.thalamic_order
     l_clin = next((i for i, g in enumerate(order) if LMD in g), None)
     r_clin = next((i for i, g in enumerate(order) if RMD in g), None)
 
-    l_pred = _anatomy_to_onset(result, LMD, truth.channel_map)
-    r_pred = _anatomy_to_onset(result, RMD, truth.channel_map)
+    p_rank = _predicted_rank_map(
+        list(truth.channel_map), result, truth.channel_map, tie_tol_s,
+        seizure_onset_sec=truth.seizure_onset_sec, tie_rule=tie_rule,
+    )
+    l_pred = p_rank.get(LMD)
+    r_pred = p_rank.get(RMD)
 
     def _state(lhs, rhs, tied):
         if lhs is None and rhs is None:
@@ -496,7 +539,7 @@ def md_order_agreement(
         return "L_first" if lhs < rhs else "R_first"
 
     sa = _state(l_clin, r_clin, lambda a, b: a == b)
-    sb = _state(l_pred, r_pred, lambda a, b: abs(a - b) <= tie_tol_s)
+    sb = _state(l_pred, r_pred, lambda a, b: a == b)
 
     if sa == sb:
         return 1.0

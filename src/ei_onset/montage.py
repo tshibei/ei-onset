@@ -7,6 +7,13 @@ Pairs are formed within (patient, shaft) from adjacent contacts (1-2, 2-3, ...),
 so a bipolar channel never spans two electrode shafts but may cross hemispheres
 (a depth electrode spanning the midline yields a cross-hemisphere pair). A solo
 contact with no adjacent neighbour on its shaft is dropped.
+
+Channels are labelled by the **one-contact rule**: a bipolar channel takes the
+region and side of its first contact that is in a region of interest (the
+anode when it is labelled, otherwise the cathode). Contacts are paired on the
+full shaft *before* the region filter, so a pair with one thalamic contact and
+one contact outside the thalamus (e.g. ``RAT1-RAT2`` with RAT2 unlabelled) is
+kept and labelled from its thalamic contact.
 """
 
 import re
@@ -50,18 +57,61 @@ def _parse_shaft(channel_name: str) -> tuple[str, int]:
     return m.group(1), int(m.group(2))
 
 
-def build_montage(mapping: pd.DataFrame) -> pd.DataFrame:
+def _in_region(region, region_prefix: str | None) -> bool:
+    """True when ``region`` is a named region matching ``region_prefix``."""
+    if pd.isna(region):
+        return False
+    region = str(region).strip()
+    if not region or region.lower() == "n/a":
+        return False
+    return not region_prefix or region.startswith(region_prefix)
+
+
+def _label_contact(
+    a: dict, c: dict, region_prefix: str | None
+) -> dict | None:
+    """The contact a bipolar channel is labelled from (one-contact rule).
+
+    Returns the first of (anode, cathode) that is in a region matching
+    ``region_prefix`` and has a region token (:func:`region_label`); failing
+    that, the first that is in a matching region at all (so its ``n/a`` side or
+    unknown region still drops it from the channel map); ``None`` when neither
+    contact is in a matching region.
+    """
+    in_roi = [x for x in (a, c) if _in_region(x["region"], region_prefix)]
+    for x in in_roi:
+        if region_label(x["region"], x["side"]) is not None:
+            return x
+    return in_roi[0] if in_roi else None
+
+
+def build_montage(
+    mapping: pd.DataFrame, *, region_prefix: str | None = None
+) -> pd.DataFrame:
     """Build an overlapping bipolar montage from a channel mapping.
 
-    Adjacent contacts on the same shaft are paired (1-2, 2-3, 3-4, ...),
-    **allowing cross-hemisphere pairs** (e.g. a depth electrode that crosses the
-    midline). Each bipolar channel records both endpoints' region/side
-    (``region_1``/``side_1`` for the anode, ``region_2``/``side_2`` for the
-    cathode); ``region``/``side`` are the anode's, for display.
+    Adjacent contacts on the same shaft (contact numbers ``n`` and ``n + 1``)
+    are paired (1-2, 2-3, 3-4, ...), **allowing cross-hemisphere pairs** (e.g. a
+    depth electrode that crosses the midline). Contacts are never paired across
+    a gap in numbering. Each bipolar channel records both endpoints'
+    region/side (``region_1``/``side_1`` for the anode, ``region_2``/``side_2``
+    for the cathode).
+
+    ``region``/``side`` follow the **one-contact rule**: they come from the
+    first contact that is in a region matching ``region_prefix`` (the anode
+    when it is labelled, otherwise the cathode), so contacts in different
+    regions or hemispheres take the anode's label. When ``region_prefix`` is
+    given, a pair is kept if at least one of its contacts is in a matching
+    region; pairs with neither contact in one are dropped. ``None``/``""``
+    matches any named region.
 
     Args:
         mapping: DataFrame with columns ``patient_id``, ``channel_name``,
-            ``region``, ``side``. ``channel_name`` holds single contacts.
+            ``region``, ``side``. ``channel_name`` holds single contacts. Pass
+            every contact on each shaft (not only those in the region of
+            interest), so pairs with one contact outside it are formed.
+        region_prefix: Keep only pairs with a contact whose region starts with
+            this prefix (e.g. ``"thal"``), and label from that contact.
 
     Returns:
         DataFrame with one row per bipolar channel: ``patient_id``,
@@ -85,12 +135,19 @@ def build_montage(mapping: pd.DataFrame) -> pd.DataFrame:
         # Overlapping adjacent pairs by contact number, across hemispheres. A
         # solo contact yields no pairs and is dropped.
         for a, c in zip(contacts[:-1], contacts[1:], strict=True):
+            if c["contact_num"] != a["contact_num"] + 1:
+                continue
+            label = _label_contact(a, c, region_prefix)
+            if label is None:
+                if region_prefix:
+                    continue
+                label = a
             rows.append(
                 {
                     "patient_id": pid,
                     "bipolar_channel_name": f"{a['channel_name']}-{c['channel_name']}",
-                    "region": a["region"],
-                    "side": a["side"],
+                    "region": label["region"],
+                    "side": label["side"],
                     "region_1": a["region"], "side_1": a["side"],
                     "region_2": c["region"], "side_2": c["side"],
                     "anode": a["channel_name"],
@@ -235,10 +292,11 @@ def build_region_channel_map(
 ) -> dict[str, list[str]]:
     """Group bipolar channels by region token.
 
-    Each bipolar channel is attributed to a single region token — the **anode**
-    (first contact / ``region``+``side``): a cross-hemisphere pair like
-    ``MTH1-MTH2`` (anode on the right) maps to ``R_thal_mid`` only. Channels with
-    no label (unknown region / ``n/a`` side) are dropped. If ``keep_names`` is
+    Each bipolar channel is attributed to a single region token from its
+    ``region``+``side`` — the one-contact rule of :func:`build_montage` (the
+    anode when it is labelled, otherwise the cathode): a cross-hemisphere pair
+    like ``MTH1-MTH2`` (anode on the right) maps to ``R_thal_mid`` only. Channels
+    with no label (unknown region / ``n/a`` side) are dropped. If ``keep_names`` is
     given, only those channels are kept (the survivors of
     :func:`apply_montage`), so the map matches the channels actually detected on.
     """
@@ -274,9 +332,11 @@ def montage_recording(
 ) -> tuple[mne.io.RawArray, dict[str, list[str]]]:
     """Build and apply a bipolar montage to a recording in one call.
 
-    Loads the BIDS ``electrodes.tsv``, optionally keeps only regions whose name
+    Loads the BIDS ``electrodes.tsv``, builds the overlapping bipolar montage on
+    every contact, keeps the pairs with at least one contact whose region
     starts with ``region_prefix`` (default ``"thal"``; ``None``/``""`` keeps
-    all), builds the overlapping bipolar montage, applies it to ``raw``, and
+    all) and labels them by the one-contact rule (see :func:`build_montage`),
+    applies it to ``raw``, and
     returns ``(montaged_raw, channel_map)``: a new :class:`mne.io.RawArray` of
     the bipolar signals (ready for :func:`ei_onset.detect_onsets`) and the
     region token -> bipolar channel map derived from the montage (see
@@ -290,10 +350,7 @@ def montage_recording(
             required columns, blank side, unparseable contact name).
     """
     electrodes = load_bids_electrodes(electrodes_tsv)
-    if region_prefix:
-        electrodes = electrodes[electrodes["region"].str.startswith(region_prefix)]
-
-    montage = build_montage(electrodes)
+    montage = build_montage(electrodes, region_prefix=region_prefix or None)
     signals, names = apply_montage(raw, montage)
     if not names:
         raise EmptyMontageError(

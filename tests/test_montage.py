@@ -254,3 +254,72 @@ def test_to_raw_roundtrips_into_mne():
     raw = to_raw(signals, ["ATH1-ATH2", "ATH2-ATH3"], sfreq=100.0)
     assert raw.ch_names == ["ATH1-ATH2", "ATH2-ATH3"]
     assert raw.get_data().shape == (2, 20)
+
+
+# ── One-contact rule (seizure-transitions 2026-11-13 revision, A1) ────────────
+
+def _one_contact_mapping():
+    # Same cases as seizure-transitions tests/test_bipolar_label_rule.py, laid
+    # out on shafts. "n/a" region = contact outside any region.
+    return pd.DataFrame(
+        [
+            ("P1", "RAT1", "thal_ant", "R"), ("P1", "RAT2", "n/a", "n/a"),
+            ("P1", "XA1", "n/a", "n/a"), ("P1", "XA2", "thal_mid", "L"),
+            ("P1", "XX1", "n/a", "n/a"), ("P1", "XX2", "n/a", "n/a"),
+            ("P1", "AM1", "thal_ant", "L"), ("P1", "AM2", "thal_mid", "R"),
+            ("P1", "MA1", "thal_mid", "R"), ("P1", "MA2", "thal_ant", "L"),
+            ("P1", "HT1", "hpc", "L"), ("P1", "HT2", "thal_post", "L"),
+        ],
+        columns=["patient_id", "channel_name", "region", "side"],
+    )
+
+
+@pytest.mark.parametrize("name, region, side", [
+    ("RAT1-RAT2", "thal_ant", "R"),    # second contact unlabelled -> from the first
+    ("XA1-XA2", "thal_mid", "L"),      # first contact unlabelled -> from the second
+    ("AM1-AM2", "thal_ant", "L"),      # different regions/sides -> first contact wins
+    ("MA1-MA2", "thal_mid", "R"),
+    ("HT1-HT2", "thal_post", "L"),     # first contact outside the prefix -> thalamic one
+])
+def test_one_contact_rule_labels(name, region, side):
+    montage = build_montage(_one_contact_mapping(), region_prefix="thal")
+    row = montage.set_index("bipolar_channel_name").loc[name]
+    assert (row["region"], row["side"]) == (region, side)
+
+
+def test_one_contact_rule_drops_pairs_without_a_labelled_contact():
+    montage = build_montage(_one_contact_mapping(), region_prefix="thal")
+    assert "XX1-XX2" not in montage["bipolar_channel_name"].tolist()
+
+
+def test_build_montage_never_pairs_across_a_numbering_gap():
+    mapping = pd.DataFrame({
+        "patient_id": ["P1"] * 3,
+        "channel_name": ["LG1", "LG2", "LG4"],
+        "region": ["thal_ant"] * 3,
+        "side": ["L"] * 3,
+    })
+    assert build_montage(mapping)["bipolar_channel_name"].tolist() == ["LG1-LG2"]
+
+
+def test_montage_recording_keeps_pair_with_one_thalamic_contact(tmp_path):
+    # RAT2 is outside the thalamus: before the fix the region filter removed it
+    # first, leaving RAT1 solo and dropping the channel. LG2 (cortex) used to be
+    # filtered out too, wrongly pairing LG1-LG3.
+    tsv = tmp_path / "sub-S1_electrodes.tsv"
+    tsv.write_text(
+        "name\themisphere\tregion\n"
+        "RAT1\tR\tthal_ant\nRAT2\tn/a\tn/a\n"
+        "LG1\tL\tthal_ant\nLG2\tL\tctx\nLG3\tL\tthal_mid\n"
+    )
+    names = ["RAT1", "RAT2", "LG1", "LG2", "LG3"]
+    raw = _raw_from(names, np.zeros((5, 200)))
+
+    montaged, cmap = montage_recording(raw, tsv, region_prefix="thal")
+
+    assert montaged.ch_names == ["RAT1-RAT2", "LG1-LG2", "LG2-LG3"]
+    assert cmap == {
+        "R_thal_ant": ["RAT1-RAT2"],
+        "L_thal_ant": ["LG1-LG2"],
+        "L_thal_mid": ["LG2-LG3"],
+    }

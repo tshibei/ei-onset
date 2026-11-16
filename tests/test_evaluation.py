@@ -376,3 +376,56 @@ def test_register_rejects_bad_metric_at_definition():
             return "nope"
 
     assert "bad_at_register" not in available()
+
+
+# ── Strict 250 ms ties (seizure-transitions 2026-11-13 revision, Q9) ─────────
+
+_GRID_MAP = {"L_thal_ant": ["A1"], "L_thal_mid": ["C1"], "L_thal_post": ["B1"]}
+
+
+@pytest.mark.parametrize("onset, t0", [(9.75, 10.0), (2.3, 12.0)])
+def test_region_order_strict_ties_one_grid_step_apart(onset, t0):
+    # Onsets exactly one 0.25 s step apart never tie, whatever the float
+    # rounding of the latencies (the legacy rule tied A/B for one onset and
+    # B/C for the other).
+    result = _make_result([
+        Detection("A1", t0, t0, 5.0),
+        Detection("C1", t0 + 0.25, t0, 5.0),
+        Detection("B1", t0 + 0.5, t0, 5.0),
+    ])
+    order, _ = region_order(result, _GRID_MAP, onset)
+    assert order == "L_thal_ant;L_thal_mid;L_thal_post"
+
+
+def test_region_order_strict_ties_within_a_step():
+    result = _make_result([
+        Detection("A1", 10.0, 10.0, 5.0),
+        Detection("C1", 10.2, 10.0, 5.0),   # < 0.25 s from the group start -> tie
+        Detection("B1", 10.3, 10.0, 5.0),   # >= 0.25 s from the group start -> next
+    ])
+    order, _ = region_order(result, _GRID_MAP, 9.0)
+    assert order == "L_thal_ant/L_thal_mid;L_thal_post"
+
+
+def test_region_order_legacy_tie_rule_kept():
+    result = _make_result([
+        Detection("A1", 10.0, 10.0, 5.0),
+        Detection("C1", 10.25, 10.0, 5.0),
+    ])
+    order, _ = region_order(result, _GRID_MAP, 9.75, tie_rule="legacy")
+    assert order == "L_thal_ant/L_thal_mid"   # float rounding ties this gap
+    with pytest.raises(ValueError):
+        region_order(result, _GRID_MAP, 9.75, tie_rule="nope")
+
+
+def test_md_order_agreement_one_step_apart_is_sequential():
+    # LMD and RMD one 0.25 s step apart: L_first under the strict rule.
+    truth = _make_truth(
+        thalamic_order=[frozenset({"L_thal_mid"}), frozenset({"R_thal_mid"})],
+        seizure_onset_sec=9.75,
+    )
+    result = _make_result([
+        Detection("C1", 10.0, 10.0, 5.0),
+        Detection("D1", 10.25, 10.0, 5.0),
+    ])
+    assert evaluate(result, truth, ["md_order_agreement"])["md_order_agreement"] == 1.0
